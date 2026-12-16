@@ -71,6 +71,6 @@ The v0.20.3 station-handling and path-recovery changes passed seven targeted che
 
 Created by Sebastian Meijer (SIRsparky989).
 
-An independent plugin for OpenRCT2, not an official product of the OpenRCT2 project or RollerCoaster Tycoon rights holders. Original game content and the supplied track designs retain their respective ownership; this repository does not grant rights to third-party content. A separate open-source licence for the plugin code has not been specified yet.
+An independent plugin for OpenRCT2, not an official product of the OpenRCT2 project or RollerCoaster Tycoon rights holders. Original game content and the supplied track designs retain their respective ownership; this repository does not grant rights to third-party content. The original plugin code is released under the MIT license (see [LICENSE](LICENSE)). Third-party track data and game content are not licensed by the plugin's MIT license.
 
 **How far can the AI take your park without your help? Come and find out for yourself!**
