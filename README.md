@@ -8,6 +8,8 @@ Autonomous Park AI is an experimental OpenRCT2 plugin that independently builds,
 
 With **493 integrated track designs**, procedural coaster generation, and three different AI playstyles, there is plenty to discover.
 
+> **New to Autonomous Park AI?** Read the [complete User Guide](USER-GUIDE.md) for all settings, AI profiles, track sources, the Live Monitor and troubleshooting.
+
 ## Features
 
 - **Autonomous park management:** build rides, shops, paths, entrances, exits and queues.
