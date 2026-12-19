@@ -1,273 +1,203 @@
 # Autonomous Park AI — User Guide
 
-**Applies to v0.20.3 (first public experimental release).**
+Applies to **v0.20.17**. Built for single-player OpenRCT2 parks.
 
-Autonomous Park AI is designed to build and manage a single-player OpenRCT2 park while you watch. You decide which parts the AI is allowed to manage, how aggressively it invests, and whether it uses prebuilt or generated track layouts.
+## 1. Quick start
 
-## Contents
+1. Install the JavaScript file from the release ZIP in your OpenRCT2 plugin directory. Use only one version at a time.
+2. Restart the game and open a backed-up park or a new sandbox.
+3. Open **Autonomous Park AI** from the plugin menu.
+4. Choose Conservative, Balanced or Aggressive.
+5. Use **Modules** to choose what the plugin may do; use **Decisions / R&D** to select track sources and related settings.
+6. Press **Analyse once** to inspect a preview, or **Start automation** to let it play.
+7. Open **Live monitor** to watch its current decision and construction actions.
 
-- [1. Getting started](#1-getting-started)
-- [2. Main control window](#2-main-control-window)
-- [3. AI styles and budgets](#3-ai-styles-and-budgets)
-- [4. AI decisions / R&D](#4-ai-decisions--rd)
-- [5. Track sources and construction](#5-track-sources-and-construction)
-- [6. Ride testing, learning and recovery](#6-ride-testing-learning-and-recovery)
-- [7. AI Live Monitor](#7-ai-live-monitor)
-- [8. Recommended setups](#8-recommended-setups)
-- [9. Troubleshooting](#9-troubleshooting)
-- [10. Current limitations and roadmap](#10-current-limitations-and-roadmap)
+Closing a window does not stop automation. Use **Stop automation** instead. Opening another park stops the scheduler; start it again in the new park. Most setting changes stop the scheduler for safe reconfiguration. Restart after changing settings. An action already submitted to the game may finish, and a partially constructed ride can remain for inspection.
 
-## 1. Getting started
+## 2. Menus and navigation
 
-1. Download the release ZIP and extract **OpenRCT2-Autonomous-Park-AI.js** into your OpenRCT2 plugin directory.
-2. Restart OpenRCT2 and open a single-player park. The plugin declares scripting API 34 as its minimum.
-3. Open **Autonomous Park AI** from the in-game plugin menu.
-4. Choose an AI style. Start with **Balanced** if you are new to the plugin.
-5. Press **Analyse once** to inspect what the AI would do before letting it change the park.
-6. Review the options under **AI decisions / R&D**.
-7. Make sure **Analyse only (no game changes)** is unchecked, then press **Start AI**. Open **AI live monitor** to watch the decisions and actions.
+The main window pins Start/Stop, Analyse once, AI style, Modules, Decisions / R&D and Live monitor at the top. Use **Menu prev / Menu next** for Overview, Quick settings and Activity, including extra pages on smaller displays. Activity is scrollable.
 
-Use a backed-up park or a new sandbox while experimenting. An existing normal footpath on owned land gives the AI a starting point for expansion and connecting attractions. The integrated library contains 493 candidate designs; you do not need to import tracks separately.
+- **Overview:** park statistics, loan, guests, rating, activity, ride-slot usage and update status.
+- **Quick settings:** frequently used automation options and Analyse only.
+- **Activity:** latest events, including building and recovery.
+- **Modules:** individual controls for park AI, financial management and marketing. Navigate all pages with the bottom buttons.
+- **Decisions / R&D:** detailed trace and construction/research settings. Use Settings / trace, menu paging and Text prev / Text next.
+- **Live monitor:** current and previous analysis rounds, execution trace and last construction failure.
 
-**Closing a plugin window does not stop the AI.** To stop it, use **Stop AI** in the main window. The AI does not execute its normal work while the game is paused. Loading a different park stops the AI automatically; start it again when ready.
+Close and reopen the windows after changing game UI scale or screen orientation. Where the engine supports it, list views can be scrolled; other views use pagination.
 
-Changing a main setting or track source while the AI is running normally stops the AI. Restart it after making changes. The test/recovery, path cleanup and terrain checkboxes can also be toggled directly; for predictable results, stop before changing any settings. Interrupting a build may leave a partially constructed ride for inspection instead of automatically undoing it.
+**Analyse only (no game changes)** is for ongoing previews rather than executing AI actions. **Analyse once** previews one decision; it does not stop an already running live scheduler. To avoid any ongoing automatic changes, stop live automation first.
 
-## 2. Main control window
+## 3. Automation modules
 
-### Controls
+Use the master switches to suspend a group without clearing the selected child options.
 
-| Control | Default | What it does |
-| --- | --- | --- |
-| **Start AI / Stop AI** | Stopped | Starts or stops automatic decision-making and execution. |
-| **Analyse once** | Button | Performs one preview round and reports the action it would choose. It does not execute that round's action. If live AI is already running, it does not stop the normal automation. |
-| **Analyse only (no game changes)** | Off | Allows repeated analysis without executing AI game actions. Useful for comparing proposed decisions and settings. |
-| **Automatic staffing** | On | Hires mechanics, handymen and security guards when the park needs them. It does not fire staff, hire entertainers or configure patrol areas. |
-| **Automatic loan repayment** | On | Repays existing debt according to the selected AI style and available cash. In this version it may repay in Year 1. |
-| **Automatic rides, shops & paths** | On | Enables new construction, connected paths and planned expansion or terrain preparation. Disabling it does not disable separate staff, finance, research or existing-ride recovery features. |
-| **AI style** | Balanced | Changes the analysis interval, construction budget, ride limits and preferences, research funding and repayment policy. |
-| **AI decisions / R&D** | Button | Opens detailed decisions, research and construction settings. |
-| **AI live monitor** | Button | Opens a separate viewer for recent decisions, actions and failures. |
-
-### Status and statistics
-
-| Display | Meaning |
+| Module | What it does |
 | --- | --- |
-| RUNNING / STOPPED | Whether automatic decision-making is active. |
-| LIVE / ANALYSE ONLY | Whether the AI may execute actions or is restricted to previews. |
-| BUSY | A search, construction transaction or another action is in progress. This is not itself an error. |
-| Guests / Rating | Last analysed guest count and park rating (out of 999 in the plugin display). |
-| Cash / Loan | Current money and debt from the last analysis. No-money parks are identified separately. |
-| Rides / Shops / Litter | Open and total rides, shops/facilities, and litter count. |
-| Staff H / M / S / E | Handymen, mechanics, security guards and entertainers already present. |
-| Cycles / Actions | Analysis rounds versus successfully executed game actions; a single construction project can contain many actions. |
-| Ride slots used | Usage of the current in-game calendar construction allowance and time until reset. |
-| Decision / Recent activity | Current plan, result or recovery status and the latest log entries. Long messages can be inspected in the monitor. |
+| Autonomous park AI (master) | Enables the ordinary park management group. |
+| Build attractions, shops & paths | Builds attractions, facilities, entrances, exits and connected paths; enables ordinary expansion. |
+| Hire staff | Hires staff according to the park's needs and budget. |
+| Research funding / priorities | Adjusts research funding and categories. |
+| Park opening / closing | Controls park opening status when appropriate. |
+| Test and review AI rides | Tests, evaluates and learns from rides constructed by the AI. |
+| Repair / demolish failed AI rides | Permits repair or removal of failed AI-owned attractions. Requires review and ownership checks. |
+| Clean up orphan AI paths | Removes eligible unused AI-built ride access paths, not arbitrary existing paths. |
+| Terrain preparation | Allows terrain preparation for AI building, subject to style and scenario limits. |
+| Buy land & construction rights | Allows carefully targeted expansion purchases for viable construction projects. Requires ordinary building. |
+| Scenario objective priorities | Adjusts planning to supported scenario objectives, rating needs and visitor preferences. |
+| Automatic marketing campaigns | Independently manages eligible advertisements. |
+| Loan management (master) | Enables repayment and borrowing controls. |
+| Automatic loan repayment | Makes eligible repayments according to profit, reserves and AI style. |
+| Borrow for AI/ATM projects | Allows borrowing for a selected construction project, not speculative borrowing. |
+| Dynamic ride ticket prices | Adjusts primary ride prices when allowed. |
+| Dynamic shop / photo / toilet prices | Adjusts shop goods, photo and toilet prices separately from ride tickets. |
+| Dynamic park entrance fee | Adjusts paid park admission when permitted. |
+| Automatic ATM construction | Places researched cash machines based on demand. |
 
-### How staffing is calculated
+The ATM module can work with the main AI disabled; in that case it requires an existing adjacent path and does not create access paths or prepare land. Disable ATM as well if you want no construction. Pricing and marketing are separate from the finance master; switch off all unwanted functions.
 
-- Mechanics: approximately one per five open rides (rounded up).
-- Handymen: at least one in an active open park, then the greater of one per 150 guests or one per 20 litter items.
-- Security: begins at 250 guests, with a target of approximately one per 350 guests.
-- Each hiring target is capped at 20 staff of that type. Cash, park opening status and native action validation may prevent hiring.
+## 4. AI styles and construction budgets
 
-## 3. AI styles and budgets
+The budget figures below use ordinary in-game currency units before conversion. All time-based rules use game time.
 
-| Setting | Conservative | Balanced | Aggressive |
+| Policy | Conservative | Balanced | Aggressive |
 | --- | ---: | ---: | ---: |
-| Normal analysis interval (game ticks) | 800 | 400 | 160 |
-| Construction allowance | 1 ride / 2 months | 2 rides / 2 months | 6 rides / month |
-| Cash reserve | 3,000 | 1,500 | 750 |
-| Share of cash available for a project, after reserve and R&D | 25% | 45% | 90% |
-| Maximum normal research funding | Minimum | Normal | Maximum |
-| Loan repayment | Up to 1,000 every 3 months | Up to 1,000 every 2 months | Full remaining balance if affordable |
-| Coaster excitement/intensity improvement target | 4.50 / 3.00 | 5.50 / 4.50 | 7.00 / 6.00 |
+| Ride attempt allowance | 1 / 2 months | 2 / 2 months | 6 / month |
+| Normal base operating reserve | 3,000 | 1,500 | 750 |
+| Cash project share after reserve/R&D | 25% | 45% | 90% |
+| Maximum normal research level | Minimum | Normal | Maximum |
+| Normal monthly repayment target | 1,000 | 2,000 | Maximum affordable |
+| Borrowing limit per project* | 2,000 | 10,000 | Remaining scenario credit |
 
-Amounts are in ordinary in-game currency units before any currency conversion. Intervals and limits use **in-game time**, not real-world minutes or months. Construction and recovery can span multiple ticks, so the intervals are not guarantees of a new ride.
+*Actual construction borrowing is based on the shortfall and applicable reserves, not automatically the maximum.
 
-### Conservative
+Conservative prefers gradual, low-risk growth and does not perform automatic landscaping. Balanced aims for moderate expansion. Aggressive prefers major coasters and expands more actively, while still attending to essentials, scenario requirements and native restrictions.
 
-Prioritises protecting cash, gradual construction and gentler development. It does not perform automatic landscaping, even with the preparation option enabled.
+Ride slots count construction attempts in a shared calendar ledger. Shops, staff and strategic path work do not use ride slots. Eligible removed AI rides return the slot from their original attempt period. Changing styles does not reset the ledger. A quota is a maximum, not a promise that the park will construct six attractions every month.
 
-### Balanced
+No-money parks bypass monetary budgeting but still obey construction quotas, geometry, research and scenario restrictions.
 
-A middle ground between expansion and financial restraint. It is the default profile and a useful starting point for normal scenarios.
+## 5. Loans, prices and cash machines
 
-### Aggressive
+### Repayment and borrowing
 
-Favours expansion and prioritises roller coasters, followed by thrill, water and gentle rides, while still considering essential facilities and recovery. When a supported, researched and affordable coaster is available, the AI attempts to preserve construction capacity for coasters instead of filling all six slots with flat rides. An unavailable coaster, lack of space or a cooldown may still delay construction.
+Normal loan repayment may start in Year 1, but only after a **completed preceding month** records at least 1,000 net profit. The same profit gate applies in later years. Repayment retains at least 1,000 or the greater profile reserve, plus research funding. Conservative and Balanced have monthly targets; Aggressive aims to repay as much as affordable. A successful observed positive Add Money or Set Money cheat can allow immediate full repayment when sufficiently funded. The AI does not infer a cheat merely from a large balance and never uses cheats itself.
 
-### How the restrictions work
+Borrowing is for an eligible selected AI/ATM construction project. It rounds the estimated shortfall upward in 1,000 steps while keeping at least 1,000 plus research funding after construction. For example, with 2,500 cash and a 3,000 project cost, a nominal 1,000 reserve requires at least 1,500 additional cash, rounded to 2,000 before any extra research allowance. The scenario's native maximum loan still applies. A failed financed project pauses further automatic borrowing that month. Unused loan funds remain as park cash; normally borrowing and repaying cannot both occur in the same game month.
 
-- The project cap is a percentage of available cash **after** the profile reserve and the applicable research funding allowance have been deducted. It is a cap for a project, not a promise to spend that amount.
-- Actual construction costs are checked against the native game before actions execute. Terrain, paths and other project components also cost money.
-- Research spending may be reduced below its profile maximum when cash is limited.
-- The ride quota is a calendar-based construction-attempt ledger, not the number of open rides. Shops, path work and staff hiring are separate. A safely removed AI ride can return its original attempt slot; removing an old ride does not grant an unrelated current-month slot. Changing profiles does not clear recorded attempts.
-- A no-money park bypasses the financial construction cap, not the ride quota, geometry checks or scenario restrictions.
-- Loan repayment requires enough remaining cash to preserve the profile reserve plus R&D. The first eligible repayment need not wait for a full interval after installation; later repayments follow the interval. Aggressive does **not** make a smaller partial repayment if it cannot repay the entire balance.
-- Automatic borrowing and a Year 2 repayment start are not implemented yet in v0.20.3.
+### Dynamic prices
 
-## 4. AI decisions / R&D
+Ride pricing considers native ride value, popularity, waiting time, age and sampled visitor feedback. Lower demand may warrant a reduction; weather and lack of guest cash are also considered. Shop prices respond to goods and weather, including umbrella price increases during rain (target 8 / 15 / 20 by style). The normal native 20-unit ride/commodity price ceiling is respected. Admission pricing considers guest demand and applicable fees. No-money and scenario price restrictions are respected.
 
-Open this window from the main panel. It shows the current project cap, funding target and selected decision. The pages underneath explain candidate scores, blocked actions and reasons for the chosen plan.
+Pricing checks rotate across rides and stalls instead of inspecting everything at once. Do not run two automatic price managers for the same price categories: they may overwrite each other's changes.
 
-| Control | Default | What it does |
-| --- | --- | --- |
-| **Automatic research funding & priorities** | On | Adjusts normal in-game research funding and category priorities. It does not instantly unlock attractions. When off, the window may still show recommendations, but the AI does not apply them. |
-| **Automatic park open / close** | On | Opens a closed park when at least one ride and one shop/facility are open. Closes an open park only when it has no open rides and no guests, to prepare attractions. |
-| **Track scenery** | AI decides | Controls optional AI-added scenery for tracked rides; see below. |
-| **Allow tracked rides** | On | Permits coasters and other supported tracked attractions. Turning it off leaves flats, shops and essential path construction available. |
-| **Test and learn from own rides** | On | Starts AI-built tracked rides in testing, checks measured results and learns from failures and performance. Advanced track construction depends on this option; turning it off can make fewer coaster types eligible. |
-| **Repair / remove failed AI rides** | On | Allows later automatic repair, retirement and demolition of failed or unsuitable registered AI-built rides, subject to ownership, occupancy and native checks. Immediate rollback of a newly failed construction is a separate process and can still occur with this option off. |
-| **Remove unused AI paths** | On | Cleans up unused paths and queues created and registered by the AI, immediately after a failed build where safe or later in maintenance. It does not indiscriminately remove existing park paths. |
-| **Prepare land / remove trees** | On | Allows the AI to prepare suitable owned land, clear eligible trees or adjust heights for a planned project, when the profile and scenario permit it. It is not a land-purchase function. |
-| **Track source** | Mixed | Selects which types of track layout the AI may use. All four modes are explained in section 5. |
-| **Analyse once** | Button | Performs a single preview round, just like the main-window button. |
-| **Previous / Next** | Buttons | Browse pages of decision and research details. |
-| **Reset imported track retry holds** | Button | Clears the per-layout and per-site retry holds for imported designs. Stops the running AI and clears the active expansion plan. Does not erase learned ratings, remove rides, reset the quota or unlock unresearched attractions. Restart the AI afterwards. |
+### ATMs
 
-### Research funding and priorities
+Cash machines require researched objects, construction availability, affordability and a reachable site. Guest count, sampled pocket money and recent cash-related thoughts guide demand. Locations near cash-poor guests and away from existing open ATMs are preferred where possible. No-money parks do not need ATMs. The plugin does not give guests money directly.
 
-The AI chooses between None, Minimum, Normal and Maximum (0 / 100 / 200 / 400 in-game currency units per month before conversion). It considers the remaining research items, current funding, available cash, supported ride types, existing variety in the park and the AI style. In money parks the funding choice is reduced if the monthly funding would exceed 12% of cash remaining after the profile's reserve. In no-money parks, maximum funding can be selected while research remains. Once research completes, automatic research targets no funding.
+## 6. Decisions / R&D and track sources
 
-The AI can prioritise transport, gentle rides, roller coasters, thrill rides, water rides, shops or scenery. Aggressive gives increased preference to coaster, thrill and water research. Changing priorities does not instantly complete or cancel the research item already in progress.
-
-### Track scenery
-
-| Mode | Behaviour |
+| Setting | Meaning |
 | --- | --- |
-| **AI decides** | Adds optional supported scenery where planned and where the estimated project budget allows. |
-| **Without** | Skips optional AI-added scenery. |
-| **Prefer with** | Tries optional scenery where supported and feasible, still subject to the budget and safe placement rules. |
+| Track source: Mixed | Integrated and generated layouts (default). |
+| Track source: Prebuilt only | Integrated designs without procedural fallback. |
+| Track source: Adaptive | Supported adaptations of integrated layouts alongside procedural candidates. |
+| Track source: Procedural only | Supported AI-generated layouts only. |
+| Track scenery | Choose the desired scenery approach using the dropdown; native object and budget limits still apply. |
+| Allow tracked rides | Enables tracked attractions. Turn off to restrict new attractions to non-tracked rides. |
+| Automatic research funding & priorities | Lets the AI allocate research and choose relevant categories. |
+| Automatic park open / close | Same park-opening control as in Modules. |
+| Test and learn from own rides | Same ride-review module. |
+| Repair / remove failed AI rides | Same repair/demolition module. |
+| Remove unused AI paths | Same AI path-cleanup module. |
+| Prepare terrain | Same terrain-preparation module. |
+| Reset imported track retry holds | Clears temporary imported-layout retry exclusions. This does not make an invalid layout valid. |
 
-Scenery is currently limited to small supported decorations on suitable planned positions. The plugin does not reproduce every decoration from the original saved track designs, and not every layout has planned scenery positions.
+The library includes 493 design candidates. It is embedded in the plugin; no phone-side track importer is necessary. It is not a guarantee of every installed or downloadable design. This release does not automatically enumerate arbitrary new personal TD files.
 
-## 5. Track sources and construction
+Research can select None, Minimum, Normal or Maximum (0/100/200/400 per game month before conversion). The AI considers available funds, newly researched items, style and scenario needs. When research is complete it can select no funding.
 
-| Track source | What is permitted |
+The catalog initially prioritises the first observed researched ride inventory. It seeks a first open attraction and available essential food, drink and toilets. Extra researched or cheat-unlocked types are admitted gradually. If the starting set is not viable, selected additions may be admitted earlier. If all inventions were enabled before the initial inventory was captured, the original set cannot reliably be reconstructed; bounded startup search still applies.
+
+Track candidates are indexed in small batches as needed. Native research, available vehicle objects, the selected track source, budget, land and clearance may prevent a particular design from being chosen.
+
+## 7. Construction, variety and park expansion
+
+The AI uses native construction queries and builds track pieces, stations, paths, entrances and exits in steps. It can adjust eligible terrain and roll back failed ride projects. Imported or generated designs can still fail native placement or ride testing; the native game is the authority.
+
+- Flat rides and ordinary tracked rides (including car rides, ghost trains, go-karts and transport rides) normally have one copy per native ride type. A second requires at least a ten-minute station wait on an existing open ride of that type. No automatic third copy is constructed. Different layouts or vehicles do not bypass this rule.
+- Coasters and tracked water rides follow flexible diversity rules. Prefer suitable types with fewer copies. A third or further copy requires evidence of demand, open and (in money parks) profitable existing copies, and consideration of alternatives. In no-money parks the demand test relies on queue data. These are selection rules, not demolition rules.
+- Aggressive aims for varied major coasters, with a preference for full circuits as launched coasters accumulate. Compact or launched layouts remain valid choices when suitable.
+
+For growth, the AI first considers the entrance and known normal paths, then wider areas as required. If it has built itself into a corner, it can target a useful new district and plan a corridor in three dimensions. Paths may rise or descend, cross above obstacles as bridges or run underground. Terrain preparation can adjust eligible dry, owned, unoccupied tunnel portal tiles when necessary. Native geometry and edge checks are required; a route can be deferred rather than forcing an invalid connection. Verified connected progress is retained. The AI does not intentionally demolish existing attractions to force a route through.
+
+When owned area becomes insufficient, land purchase planning evaluates actual candidate construction sites. It requires repeated real site failures and insufficient nearby buildable owned land, checks cash and reserve, and buys only needed eligible tiles. Construction rights are currently used for eligible elevated track; stations and paths require full land ownership. Underground rights purchases are not supported. No project loan is taken for land purchases; completed purchases are not sold back automatically if a subsequent action fails.
+
+## 8. Scenario strategy and marketing
+
+The scenario module interprets supported objective types, including guest count by a deadline, guest/rating objectives, park value, loan repayment, ride and food income and qualifying coaster objectives. It can change priorities for services, ratings, research and visitor growth. Low-intensity guest preferences can favour gentler ride designs even in Aggressive. It does not erase the normal coaster priority merely because the park is behind on visitors or has a rating warning.
+
+Marketing weighs visitor flow, objective pace, park condition, affordability and eligible advertisements. It considers the native campaign types (park and ride advertisements, free/discounted entry, free rides and free food/drinks).
+ 
+- Conservative: up to one tracked campaign at a time, usually two weeks.
+- Balanced: up to two, usually four weeks.
+- Aggressive: up to three, typically four to six weeks.
+ 
+Campaigns can be shortened for budget, with a two-week minimum. The plugin does not borrow for ads. It respects no-money parks, prohibited marketing, closed parks and rating emergencies. It can prioritise ATM and pricing fixes when guest cash is a bigger problem than visitor arrival. Because the scripting API cannot directly read every active campaign, older saves with unknown recent campaign spending may need a waiting period.
+
+Not every scenario is fully automated. In particular, completing five existing protected incomplete coasters is not automated; unknown ride lengths cannot be assumed to meet objective requirements. A successful scenario outcome is not guaranteed.
+
+## 9. Testing, recovery and Live Monitor
+
+Rides are tested and assessed using available native ratings and status. Failed or poor AI-owned projects can be repaired, retired or removed when those options are enabled. The AI accounts for actual layout and style, including scenario preferences. It does not demolish rides simply because a new diversity cap was introduced.
+
+Live monitor controls:
+
+- **Follow live / Freeze history:** follow the newest round or inspect a fixed historical round.
+- **Older round / Newer round:** navigate recorded decisions.
+- **Show execution / Show decisions:** switch between detailed native action trace and ranked reasons.
+- **Previous / Next:** move between pages.
+- **Last construction failure:** show the latest recorded failure, including originating ride or corridor and native error where available.
+
+Common status lines:
+
+| Status | Meaning |
 | --- | --- |
-| **Mixed** | Both integrated prebuilt layouts and supported AI-generated layouts. The AI compares candidates. |
-| **Prebuilt only** | Only layouts from the integrated design library for tracked rides. No procedural fallback if none is eligible. |
-| **Adaptive** | Existing layouts, supported adaptations of imported layouts and procedural designs. Adaptation is only available for certain compatible layouts. |
-| **Procedural only** | Supported AI-generated tracked layouts without using the integrated prebuilt candidates. Import-only ride types may be unavailable. |
+| Searching sites / candidate ranking | Active bounded map or attraction planning. |
+| Catalog FOUNDATION / EXPANDING | Initial park development versus staged admission of additional types. |
+| Track index | Background geometry indexing backlog. |
+| Building | Native project actions are in progress. |
+| No valid site | The bounded attempt found no suitable location; other sites and expansion may be considered later. |
+| Expansion deferred | A native query or connection check rejected part of a proposed corridor. |
+| Edge mismatch | A predicted path connection did not verify; geometry details and retry outcome may be available. |
+| Rating protection | The scenario manager is considering rating or objective needs. |
+| No action | No currently eligible action won the decision. Inspect its reasons. |
 
-These modes apply to **tracked rides**. They do not prevent shops, stalls, flat rides or other essential construction.
+Tunnel portal and bridge diagnostics include PORTAL QUERY/VERIFIED/RESTORED and EDGE DETAIL/RETRY/RECONNECTED when applicable. A route label is a proposed plan, not proof that its paths have been built. Look at executed actions and verified path tiles.
 
-### Why isn't every design available immediately?
+## 10. Recommended configurations
 
-The 493 designs are candidates, not 493 guaranteed buildable rides. The corresponding ride type must be researched, a compatible ride/vehicle object must be available, and the engine must support the geometry, operating mode, station and access requirements. Design indexing may run in small batches in the background.
+- **Full autonomous park:** enable desired park modules, loans, marketing, prices and ATM; choose your style and Mixed.
+- **Autonomous park with manual pricing:** leave park AI enabled, turn off all three pricing switches.
+- **Loan management only:** disable park AI, ATM and marketing, disable all pricing, and enable the desired loan options. Borrowing needs an eligible AI/ATM project; it does not finance player construction automatically.
+- **Price manager only:** disable park AI, loan master, ATM and marketing. Enable any of the three pricing switches.
+- **ATM helper only:** disable park AI, loan master, marketing and pricing. Enable ATM.
+- **Preview only:** stop live automation, then use Analyse once or enable Analyse only and start.
 
-The AI evaluates possible footprints and height layers, budget, distances from existing attractions, paths and room for further expansion. It uses OpenRCT2's native placement queries and actions. A build can still be rejected halfway through, and the AI may try another layout or site later.
+## 11. Performance, updates and troubleshooting
 
-### Paths and queues
+Large parks and all-inventions saves can still take time to analyse. The staged catalog, locally focused site searches, cooperative work slices and bounded ranking are intended to improve mobile responsiveness without reducing construction quality or disabling safety checks. Native game calls and individual final checks can still pause the game. A fast phone does not guarantee uninterrupted frame rates.
 
-The planner attempts to connect rides to existing normal paths, avoids creating unnecessary parallel paths and new 2×2 path squares, and tries to leave room for future growth.
+The Overview update checker performs one advisory version comparison per loaded park where a compatible runtime provides HTTPS or a deliberately configured endpoint. It never installs an update. OpenRCT2 0.5.8's native scripting runtime does not expose a JavaScript HTTPS client; without a compatible fetch implementation or configured endpoint it reports **Update: unavailable (no HTTPS)**. Check the GitHub Releases page manually in that case.
 
-Queue length is a target, not a fixed size. A tracked ride starts with a target of three tiles, thrill flats with two and other flats with one. Demand adds a tile per 180 guests and Aggressive adds one more. The targets are capped at eight for tracked rides and six for flats; actual queues depend on the site and access. Secondary stations are supported where their access can be planned; stations at different elevations may still be rejected.
+If the AI seems stuck:
+1. Check that the scheduler is running, the game is unpaused and the relevant modules are enabled.
+2. Ensure the entrance and available owned land can be reached. The plugin can bootstrap a usable path where the game allows it, but native access rules still apply.
+3. Inspect the catalog phase and site-search status; allow time for bounded alternate attempts.
+4. Check the scenario restrictions, track source, researched objects, financial reserve and calendar quota.
+5. Open Last construction failure and Show execution to identify the actual native rejection.
+6. Back up the park, then try changing track source or style if appropriate.
 
-### Terrain and failed placement
+Include your version, device, scenario, settings and a reproducible save or monitor screenshot in a GitHub issue. The plugin remains experimental; the selected mock checks and developer gameplay confirmation are not proof that every layout, scenario or expansion route succeeds.
 
-If a native placement reports that land must be raised or lowered, the AI may adjust safe terrain and retry rather than immediately deleting the project. Tunnel/surface transitions are also considered. The AI cannot override scenario landscaping restrictions and will not deliberately bypass the native collision or ownership rules.
-
-For an unsuccessful new build, the AI can remove the ride it just created when it is safe, attempt to restore the project's modified land, and remove verified unused AI paths. Native rejections, occupied areas or changed terrain can prevent complete rollback. A manually interrupted build may be retained for inspection.
-
-Failed native placements can put an individual imported design on a retry hold of one, two, four or up to eight in-game months. A failing site is held separately for at least four months in the repeated placement-failure case; site-validation errors can also block just the location. Other layouts remain eligible. The reset button is useful after a site has materially changed.
-
-## 6. Ride testing, learning and recovery
-
-With self-review enabled, newly built tracked rides normally enter **Testing**. The AI observes the actual OpenRCT2 results, including excitement, intensity, nausea, available G-force and speed measurements and vehicle progress. A successfully tested ride with acceptable measured ratings and valid access can be opened automatically.
-
-### Rating policy
-
-- **Hard ceiling:** excitement, intensity and nausea must each be no higher than 13.00. Exactly 13.00 is allowed by this ceiling.
-- Very weak coasters (excitement below 2.00 or intensity below 1.50, unless already classified as demanding) are treated as quality failures.
-- The style-specific targets in section 3 are improvement goals, **not absolute minimum ratings for opening a tested ride**. Water rides use 3.50 excitement / 1.50 intensity as improvement targets.
-- Intensity above 9.00 or nausea above 6.50 triggers the demanding-ride classification. A ride can still open below the hard ceiling; the AI observes actual demand before deciding whether a calmer replacement is needed.
-- Reviews of operating rides use demand, profit and downtime as well as ratings. After sufficient operating time and guests, repeated poor observations can lead to replacement or retirement.
-
-The AI records measured results and design failures per park, favouring more promising options and avoiding recently failed or overly similar designs. This is rule-based feedback, not an external language model or a guarantee of continual improvement. Eligible hard-rating failures may first receive a limited, geometry-preserving brake repair and retest. Other failures may be retired and removed when safe.
-
-### Test watchdog
-
-The AI monitors native speed/circuit warnings, crashes, prolonged stalls, lack of progress and missing ratings. While ratings are absent, it samples vehicles approximately every 80 game ticks. Relevant thresholds include 1,200 ticks for a stationary train on track, 2,000 for insufficient progress on a closed layout, 4,800 for missing vehicle data, and 12,000 for a long test without valid ratings. These are condition-dependent checks, not guaranteed maximum construction or test times.
-
-### Protection of existing assets
-
-The AI records its own rides and paths in park storage. Unknown or materially changed rides are protected from automatic demolition; registered rides must still match ownership and geometry and be empty before a destructive maintenance action is attempted. Shared path connections, live queues, overlapping objects and nearby guests or staff can defer orphan path cleanup.
-
-The monitor may report a protected problem, for example an unregistered coaster with extreme ratings. This does not mean the AI has permission to remove it. If storage is unavailable or a repair is interrupted, some assets may require manual inspection. Keep backups.
-
-## 7. AI Live Monitor
-
-The monitor is an observer. Opening it does not change construction priorities, and freezing its history does not pause the game or the AI.
-
-| Control | What it does |
-| --- | --- |
-| **Older round / Newer round** | Move through retained analysis/action rounds. This switches the view to history. |
-| **Freeze history / Follow live** | Keep the current round visible, or follow the newest round again. The AI continues running independently. |
-| **Show execution / Show decisions** | Toggle between the reasoning/candidate list and the sequence of actual game actions. From a failure report, this also returns to an ordinary view. |
-| **Analyse once** | Request one preview round, if the AI is not already busy. |
-| **Previous / Next** | Browse pages within the selected round and view mode. |
-| **Last construction failure** | Jump to the newest retained construction failure. Shows the failed stage/action, chosen design and available diagnostic details. If no failure was recorded, no report is available. |
-
-The monitor retains up to 40 recent rounds, with up to 400 execution events per round. History resets on map changes and is not a permanent exported log.
-
-### Reading a decision
-
-| Message | Meaning |
-| --- | --- |
-| CHOSEN / SELECTED | The plan selected for the round. |
-| NOT SELECTED | A considered action that lost to another candidate. The score is a relative priority, not an estimated profit. |
-| QUERY / QUOTE | A native action is being checked and its cost or rejection is being reported. |
-| EXECUTE / OK | The action is requested and then verified or accepted. One successful piece does not guarantee completion of the whole ride. |
-| VALIDATION FAILED / FAILED | A safety check or native action rejected the project. |
-| TERRAIN VERIFIED / TERRAIN RESTORED | A successful terrain change or rollback was verified. |
-| DESIGN RETRY / SITE RETRY | The AI is delaying another attempt of a failed layout or site. |
-| PATH CLEANUP / DEFERRED | Unused AI paths were removed or left protected for later. |
-| LEARN / QUALITY / TEST FAILURE | Measured results, an unacceptable rating or a test problem informed the recovery/learning process. |
-| No valid site / No action | No eligible action was found in the current bounded analysis. The next round may consider different sites or designs. |
-
-For a construction bug, select **Last construction failure**, note the design and complete message, then inspect **Show execution** and the last few pages of that round.
-
-## 8. Recommended setups
-
-| Goal | Suggested settings |
-| --- | --- |
-| Watch a park grow slowly | Conservative, Mixed, all normal management features enabled. |
-| Try a normal autonomous scenario | Balanced, Mixed, self-review and recovery enabled. |
-| Build a coaster-heavy park | Aggressive, Mixed or Prebuilt only, tracked rides enabled, self-review enabled, terrain preparation enabled if appropriate. |
-| Observe the integrated library | Prebuilt only, Allow tracked rides and Test and learn enabled. |
-| Watch the AI invent layouts | Procedural only, Allow tracked rides and Test and learn enabled. |
-| Inspect decisions without changing the map | Stop live AI, enable Analyse only and use Analyse once or Start AI for repeated previews. |
-| Keep more cash during the first year | Disable Automatic loan repayment manually, then re-enable it when ready. |
-
-## 9. Troubleshooting
-
-| Symptom | What to check |
-| --- | --- |
-| Nothing happens | Check that the park is single-player, the game is unpaused and the AI says RUNNING / LIVE. Check that the desired automation is enabled and look at the current decision. |
-| Only flat rides, no coasters | Check Allow tracked rides, self-review, Track source, researched coaster availability, budget, ride quota, indexing progress and design/site retry holds. Prebuilt only does not fall back to generated tracks. |
-| No valid site despite empty land | Empty land is not always buildable: ownership, paths, slopes, clearances, station access and the shape of the complete layout matter. Check the site scan; consider providing a normal path to an available area. |
-| Raise or lower land / partly above and below ground | Native terrain rejection. Balanced or Aggressive can attempt safe recovery if terrain preparation is enabled. Some locations still cannot be used. |
-| site changed / ridesetstatus rejected | The final track, station or path validation failed. In v0.20.3 station recognition for wrapped station sequences was improved; use the full failure report if another layout is rejected. |
-| Ride stays in testing | Wait for native ratings and consult the test watchdog / pending recovery lines. If the ride is protected or changed manually, inspect it yourself. |
-| A removed ride leaves paths | Make sure Remove unused AI paths is enabled. Some paths are shared, occupied or no longer recognised and are intentionally protected; the monitor explains deferrals. |
-| Stutters or freezes while planning/building | Site scanning and track indexing are batched, but large/complex parks and devices can still experience pauses. Try Balanced or Conservative, enable analyse-only for diagnosis or stop the AI. Include device and park size in a report. |
-| Cash disappears early | Review loan repayments, construction and R&D. Switch to a more conservative profile or turn loan repayment off temporarily. There is no automatic first-year repayment delay in this version. |
-
-For a bug report, include the plugin and OpenRCT2 versions, device/platform, AI style, track source, exact design and the monitor's complete failure or execution report. A screenshot is particularly useful. Use the repository's [Issues page](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/issues) to report it.
-
-## 10. Current limitations and roadmap
-
-This is an experimental release, not a finished park-playing engine. Native placement, testing and terrain restrictions apply at all times. Some special ride types, mazes, nonstandard stations, independently elevated stations, original scenery and complete source vehicle/colour settings are not fully supported. The integrated design library does not guarantee compatibility of every design. Performance and reliable native construction on all platforms remain development goals.
-
-Future development is planned to include:
-
-- Loan repayment only from Year 2 onwards.
-- Strategic automatic borrowing.
-- Automatic purchases of park land and construction rights.
-- Further construction reliability, terrain recovery, ride variety and performance improvements.
-
-These roadmap features are **not included in v0.20.3**.
-
-[Back to the README](README.md)
