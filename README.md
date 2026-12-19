@@ -70,6 +70,16 @@ Back up your park before experimenting. The AI can modify terrain, spend park fu
 
 Created by Sebastian Meijer (SIRsparky989).
 
+### Reuse and contributions
+
+Other developers are welcome to use, modify, fork and redistribute Autonomous Park AI, or incorporate parts of its original source code into their own projects, under the [MIT license](LICENSE).
+
+When distributing copies or substantial portions of the original code, retain the original copyright notice (`Copyright (c) 2026 SIRsparky989`) and the MIT license notice. Linking back to this repository or acknowledging Autonomous Park AI in your project's credits is also appreciated, but is not an additional license requirement.
+
+This permission covers our original plugin code and documentation, not third-party tracks or other game assets, which retain their respective rights and licenses.
+
+Bug reports, suggestions and contributions are always welcome!
+
 ### Acknowledgements and references
 
 Special thanks to the creators and maintainers of the following open-source projects:
