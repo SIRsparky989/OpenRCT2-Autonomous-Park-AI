@@ -1,23 +1,24 @@
-/* Autonomous Park AI v0.20.3 - original experimental OpenRCT2 plugin.
+/* Autonomous Park AI v0.20.18 - original experimental OpenRCT2 plugin.
  * Modules: analysis, staffing, finance, site planning, shop/flat construction, paths, decision, action gateway, UI, lifecycle.
- * No cheats, no external services. Single player only.
+ * Never invokes cheats. Optional read-only release check. Single player only.
  */
 (function () {
     'use strict';
-    var VERSION = '0.20.3', WINDOW = 'autonomous-park-ai';
-    var RULES = { reserve: 15000, repayment: 10000, maxStaffPerType: 20 };
+    var VERSION = '0.20.18', WINDOW = 'autonomous-park-ai';
+    var RULES = { reserve: 15000, repayment: 10000, maxStaffPerType: 20, loanFloor: 10000, loanStep: 10000, profitGate: 10000, rideTypeCap: 2, duplicateQueueMinutes: 10 };
+    var FINANCE_CATEGORIES=['ride_construction','ride_runningcosts','land_purchase','landscaping','park_entrance_tickets','park_ride_tickets','shop_sales','shop_stock','food_drink_sales','food_drink_stock','wages','marketing','research','interest'];
     // Money uses OpenRCT2 internal units (10 = one displayed currency unit before conversion).
     var PROFILES = [
-        { name: 'Conservative', ticks: 800, reserve: 30000, cap: 6, share: 0.25, researchMax: 1, thrillBias: -8 },
-        { name: 'Balanced', ticks: 400, reserve: 15000, cap: 16, share: 0.45, researchMax: 2, thrillBias: 0 },
-        { name: 'Aggressive', ticks: 160, reserve: 7500, cap: 32, share: 0.90, researchMax: 3, thrillBias: 35 }
+        { name: 'Conservative', ticks: 600, reserve: 30000, cap: 6, share: 0.25, researchMax: 1, thrillBias: -8 },
+        { name: 'Balanced', ticks: 240, reserve: 15000, cap: 16, share: 0.45, researchMax: 2, thrillBias: 0 },
+        { name: 'Aggressive', ticks: 80, reserve: 7500, cap: 32, share: 0.90, researchMax: 3, thrillBias: 35 }
     ];
     var DIRS = [[-1,0],[0,1],[1,0],[0,-1]], SCAN_BUDGET = 1024;
-    var state = { attempts: {}, coasterSlots: {pending:0, other:{}}, coasterSearchRounds:0, storageLoaded: false, storageError: false, running: false, dry: false, staffing: true, finance: true, building: true, profile: 1,
-        research: true, legacyTracks: true, trackSource: 0, selfReview: true, autoDemolish: true, pathCleanup: true, designs: {}, designArchive: {}, rejectedLayouts: {}, importFailures: {}, seenLayouts: {}, ownedRides: {}, ownedPaths: {}, maintenanceRetry: {}, maintenanceErrors: {}, recoveryReport: [], designGoals: {}, bankFeedback: {}, physicsFeedback: {}, lastReviewTick: 0, sceneryMode: 0, parkControl: true, trace: [], researchNote: '', budgetNote: '', researchWindow: null, tracePage: 0, built: 0, projects: 0, centres: [], anchorCache: {}, terrainWork: true, prepBlocked: {}, expansionBlocked: {}, expansions: 0, noSiteRounds: 0, landing: null, incomplete: null, cooldown: {}, cursor: 0, blocked: {}, buildNote: 'Ready',
+    var state = { attempts: {}, coasterSlots: {pending:0, other:{}}, coasterSearchRounds:0, storageLoaded: false, storageError: false, running: false, dry: false, staffing: true, finance: true, borrowing: true, building: true, autonomous:true, scenarioAware:true, marketing:true, marketingLedger:{}, growthSamples:[], lastMarketingCheck:-9999, marketingRetryUntil:0, financeMaster:true, ridePrices:true, shopPrices:true, entryPrices:true, atm:true, lastPriceCheck:-9999, modulesWindow:null, profile: 1,
+        research: true, legacyTracks: true, trackSource: 0, selfReview: true, autoDemolish: true, pathCleanup: true, designs: {}, designArchive: {}, rejectedLayouts: {}, importFailures: {}, seenLayouts: {}, ownedRides: {}, ownedPaths: {}, maintenanceRetry: {}, maintenanceErrors: {}, recoveryReport: [], designGoals: {}, bankFeedback: {}, physicsFeedback: {}, lastReviewTick: 0, sceneryMode: 0, parkControl: true, trace: [], researchNote: '', budgetNote: '', researchWindow: null, tracePage: 0, built: 0, projects: 0, centres: [], anchorCache: {}, areaPlan:{}, terrainWork: true, landExpansion:true, lastLandMonth:null, landRetryUntil:0, alternativeChecks:{}, spaceMisses:0, prepBlocked: {}, expansionBlocked: {}, expansions: 0, noSiteRounds: 0, landing: null, incomplete: null, cooldown: {}, cursor: 0, blocked: {}, buildNote: 'Ready',
         monitor: null, history: [], viewedRound: null, follow: true, monitorPage: 0, monitorMode: 0,
         busy: false, epoch: 0, generation: 0, cycles: 0, actions: 0, lastTick: 0,
-        lastRepayMonth: null, snapshot: null, decision: 'Press Analyse or Start.', log: [], window: null };
+        lastRepayMonth: null, lastBorrowMonth:null, failedBorrowMonth:null, moneyCheatPending:false, financeRetryUntil:0, snapshot: null, decision: 'Press Analyse or Start.', log: [], window: null };
 
     // Shared calendar ledger: style changes do not reset attempts.
     function quota(month,profile){var span=profile===2?1:2, start=Math.floor(month/span)*span, limit=[1,2,6][profile], used=0;
@@ -31,17 +32,17 @@
         state.attempts[month]--;if(kind&&kind.cat!=='rollercoaster'&&state.coasterSlots.other[month]>0)state.coasterSlots.other[month]--;event(round,'QUOTA','AI ride #'+id+' removed; one construction slot returned | '+quotaText());persistPark();return true;
     }
     var STORE_KEY='autonomousParkAI.v15';
-    var SAVED_KEYS=['attempts','coasterSlots','designs','designArchive','rejectedLayouts','importFailures','seenLayouts','designGoals','bankFeedback','physicsFeedback','ownedRides','ownedPaths'];
+    var SAVED_KEYS=['attempts','coasterSlots','marketingLedger','areaPlan','growthTip','designs','designArchive','rejectedLayouts','importFailures','seenLayouts','designGoals','bankFeedback','physicsFeedback','ownedRides','ownedPaths'];
     function persistPark(){if(!state.storageLoaded||!supported()||typeof context.getParkStorage!=='function')return;
-        try{var data={schema:1};SAVED_KEYS.forEach(function(k){data[k]=state[k];});data.lastRepayMonth=state.lastRepayMonth;context.getParkStorage('Autonomous Park AI').set(STORE_KEY,data);state.storageError=false;}
+        try{var data={schema:1};SAVED_KEYS.forEach(function(k){data[k]=state[k];});data.ownedRides={};Object.keys(state.ownedRides).forEach(function(k){var a=state.ownedRides[k],copy=Object.assign({},a);if(a.design&&a.site){copy.site=Object.assign({},a.site);delete copy.site.design;}data.ownedRides[k]=copy;});data.lastLandMonth=state.lastLandMonth;data.lastRepayMonth=state.lastRepayMonth;data.lastBorrowMonth=state.lastBorrowMonth;data.failedBorrowMonth=state.failedBorrowMonth;data.moneyCheatPending=state.moneyCheatPending;context.getParkStorage('Autonomous Park AI').set(STORE_KEY,data);state.storageError=false;}
         catch(e){if(!state.storageError)console.log('[Park AI] Park storage write failed: '+String(e));state.storageError=true;}}
     function restorePark(){if(state.storageLoaded||!supported())return;state.storageLoaded=true;
         if(typeof context.getParkStorage!=='function'){state.storageError=true;return;}
         try{var data=context.getParkStorage('Autonomous Park AI').get(STORE_KEY);if(!data||data.schema!==1){console.log('[Park AI] No compatible saved ownership registry; unknown rides stay protected.');return;}
             SAVED_KEYS.forEach(function(k){if(data[k]&&typeof data[k]==='object'&&!Array.isArray(data[k]))state[k]=data[k];});
             if(!state.coasterSlots.other)state.coasterSlots.other={};if(!isFinite(state.coasterSlots.pending)||state.coasterSlots.pending<0)state.coasterSlots.pending=0;
-            if(typeof data.lastRepayMonth==='number'&&isFinite(data.lastRepayMonth)&&Math.floor(data.lastRepayMonth)===data.lastRepayMonth&&data.lastRepayMonth>=0&&data.lastRepayMonth<=date.monthsElapsed)state.lastRepayMonth=data.lastRepayMonth;
-            Object.keys(state.ownedRides).forEach(function(k){var a=state.ownedRides[k],r=findRide(a.id);if(!r){delete state.ownedRides[k];return;}if(!sameRide(a,r)){console.log('[Park AI] Retained protected ownership record #'+k+' for diagnosis: '+identityDetails(a,r));return;}
+            ['lastLandMonth','lastRepayMonth','lastBorrowMonth','failedBorrowMonth'].forEach(function(k){if(Number.isInteger(data[k])&&data[k]>=0&&data[k]<=date.monthsElapsed)state[k]=data[k];});state.moneyCheatPending=data.moneyCheatPending===true;
+            Object.keys(state.ownedRides).forEach(function(k){var a=state.ownedRides[k],r=findRide(a.id);if(a.design&&a.site)a.site.design=a.design;if(!r){delete state.ownedRides[k];return;}if(!sameRide(a,r)){console.log('[Park AI] Retained protected ownership record #'+k+' for diagnosis: '+identityDetails(a,r));return;}
                 if(a.design&&a.site)a.site.design=a.design;if(a.design&&thrillRide(a))rememberLayout(a.type,a.design);if(a.watch){a.watch.last=-1;a.watch.heads={};}if(a.repairJournal){a.repairProtected=true;console.log('[Park AI] Interrupted repair #'+k+' protected; inspect manually.');}if(date.ticksElapsed<a.tick)a.tick=date.ticksElapsed;});
         }catch(e){state.storageError=true;console.log('[Park AI] Park storage read failed: '+String(e));}}
 
@@ -55,8 +56,8 @@
         return r;
     }
     function latestRound(){return state.history.length?state.history[state.history.length-1]:null;}
-    function event(r,phase,msg){if(!r)return; r.events.push(phase+': '+String(msg));if(r.events.length>400)r.events.shift();if(!slicedRuntime||!state.busy||date.ticksElapsed%4===0&&r._monitorTick!==date.ticksElapsed){r._monitorTick=date.ticksElapsed;
-            if(state.monitor&&state.follow&&state.monitorMode===1&&r===latestRound())state.monitorPage=Math.max(0,Math.ceil(wrapMonitor(r.events).length/10)-1);refreshMonitor();
+    function event(r,phase,msg){if(!r)return; r.events.push(phase+': '+String(msg));if(r.events.length>400)r.events.shift();if(!slicedRuntime||!state.busy||date.ticksElapsed%12===0&&r._monitorTick!==date.ticksElapsed){r._monitorTick=date.ticksElapsed;
+            if(state.monitor&&state.follow&&state.monitorMode===1&&r===latestRound())state.monitorPage=Math.max(0,Math.ceil(wrapMonitor(r.events).length/monitorRows)-1);refreshMonitor();
         }}
     function outcome(r,value){if(r){r.outcome=value;refreshMonitor();}}
     function position(args){return typeof args.x==='number'&&typeof args.y==='number'?' at tile '+args.x/32+','+args.y/32:'';}
@@ -67,8 +68,180 @@
         state.log.unshift(String(s)); if (state.log.length > 30) state.log.pop();
         console.log('[Park AI] ' + s); refresh();
     }
-    function stop(reason) { cancelPlanning();designJob=null;var interrupted=buildContinuation;buildContinuation=null; if(state.busy){var r=latestRound();event(r,'STOP',reason);outcome(r,'Stopped / interrupted');} state.running = false; state.epoch++; if(interrupted)interrupted();state.decision = reason; log(reason); }
+    function stop(reason) { resetCorridor();cancelPlanning();designJob=null;var interrupted=buildContinuation;buildContinuation=null; if(state.busy){var r=latestRound();event(r,'STOP',reason);outcome(r,'Stopped / interrupted');} state.running = false; state.epoch++; if(interrupted)interrupted();state.decision = reason; log(reason); }
     function fail(e) { stop('Stopped: ' + String(e)); }
+
+    // Native scenario objectives and guest preferences are read-only inputs.
+    // These rules never alter the objective, park flags, guest preferences or win state.
+    function gameMonth(){var fraction=Number.isFinite(date.monthProgress)?Math.max(0,Math.min(.99999,date.monthProgress/65536)):0;return date.monthsElapsed+fraction;}
+    function gameWeek(){return Math.floor(gameMonth()*4);}
+    function scenarioObjective(){
+        if(!state.scenarioAware||typeof scenario==='undefined')return {type:'none',status:'unknown',ratingFloor:0};
+        try{var o=scenario.objective||{},status=scenario.status||'inProgress';
+            var type=status==='inProgress'?o.type:'none',ratingFloor=type==='guestsAndRating'?700:type==='guestsBy'?600:0;
+            return {type:type||'none',originalType:o.type||'none',status:status,ratingFloor:ratingFloor,warningDays:Number.isFinite(scenario.parkRatingWarningDays)?scenario.parkRatingWarningDays:0,guests:Math.max(0,o.guests||0),year:o.year||0,value:o.parkValue||0,income:o.monthlyIncome||0,length:o.length||0,excitement:o.excitement||0};
+        }catch(e){return {type:'none',status:'unknown',ratingFloor:0};}
+    }
+    function guestPreference(){
+        if(!state.scenarioAware)return {gentle:false,intense:false,limit:900};
+        var gentle=!!park.getFlag('preferLessIntenseRides'),intense=!!park.getFlag('preferMoreIntenseRides'),limit=350;
+        if(!gentle&&!intense)return {gentle:false,intense:false,limit:900};
+        var sample=sampleGuests(),maxima=sample.intensities||[];
+        if(gentle&&maxima.length>=8){if(!Number.isFinite(sample.intensityMedian)){var sorted=maxima.slice().sort(function(a,b){return a-b;});sample.intensityMedian=sorted[Math.floor((sorted.length-1)*.5)];}limit=Math.max(150,Math.min(600,sample.intensityMedian*100));}
+        return {gentle:gentle,intense:!gentle&&intense,limit:gentle?limit:900};
+    }
+    function ratingRisk(o){
+        o=o||scenarioObjective();var r=park.rating;
+        if(!o.ratingFloor||!Number.isFinite(r))return 0;
+        // The permanent rating objective is a native 29-day failure condition.
+        // The timed visitor objective checks the rating at the deadline instead.
+        if(o.type==='guestsAndRating')return r<700||o.warningDays>0?2:r<770?1:0;
+        if(o.type==='guestsBy'&&o.year>0){
+            var remaining=o.year*8-gameMonth();
+            if(remaining<=4)return r<600?2:r<670?1:0;
+            if(remaining<=8)return r<500?2:r<600?1:0;
+            // Do not mistake the opening phase of a small park for a crisis.
+            if(park.guests>=100)return r<350?2:r<450?1:0;
+        }
+        return 0;
+    }
+    function observeGrowth(){
+        if(!Number.isFinite(park.totalAdmissions)||!Number.isFinite(park.guests))return;
+        var now=gameMonth(),samples=state.growthSamples,last=samples[samples.length-1];
+        if(last&&(now<last.m||park.totalAdmissions<last.admissions)){state.growthSamples=[];samples=state.growthSamples;last=null;}
+        if(!last||now-last.m>=.125){samples.push({m:now,guests:park.guests,admissions:park.totalAdmissions});while(samples.length>12||samples.length>2&&now-samples[0].m>2)samples.shift();}
+    }
+    function growthRates(){
+        var samples=state.growthSamples||[],a=samples[0],b=samples[samples.length-1];
+        if(!a||!b||b.m-a.m<.125)return null;
+        var dt=b.m-a.m,admissions=Math.max(0,b.admissions-a.admissions),net=b.guests-a.guests;
+        return {net:net/dt,arrivals:admissions/dt,departures:Math.max(0,admissions-net)/dt};
+    }
+    function objectiveCoaster(o){return o.type==='10Rollercoasters'||o.type==='10RollercoastersLength';}
+    function objectiveRideKey(r){try{var o=r.object;return o&&Number.isInteger(o.index)?'obj:'+o.index:'type:'+r.type;}catch(e){return 'type:'+r.type;}}
+    function objectiveQualified(r,o){
+        var k=catalogKind(r.type),rv=rating(r);if(!objectiveCoaster(o)||!k||k.cat!=='rollercoaster'||r.status!=='open'||!rv||rv[0]<(o.type==='10RollercoastersLength'?700:600))return false;
+        // Some scripting builds do not expose the native total ride length.
+        // Never falsely count a short coaster as meeting a length objective.
+        if(o.type==='10RollercoastersLength'){var len=typeof r.totalLength==='number'?r.totalLength:r.length;return typeof len==='number'&&len>=o.length;}
+        return true;
+    }
+    function scenarioCoasterCount(o){var seen={};map.rides.forEach(function(r){if(objectiveQualified(r,o))seen[objectiveRideKey(r)]=true;});return Object.keys(seen).length;}
+    function objectiveMonthly(o){
+        try{var cats=o.type==='monthlyRideIncome'?['park_ride_tickets']:['shop_sales','shop_stock','food_drink_sales','food_drink_stock'];var sum=0;for(var i=0;i<cats.length;i++){var line=park.getMonthlyExpenditure(cats[i]);if(date.monthsElapsed<1||!line||!Number.isFinite(line[1]))return null;sum+=line[1];}return sum;}catch(e){return null;}
+    }
+    function scenarioStrategy(s){
+        var o=scenarioObjective(),risk=ratingRisk(o),pref=guestPreference(),guestGoal=o.type==='guestsBy'||o.type==='guestsAndRating',remaining=o.type==='guestsBy'?Math.max(.125,o.year*8-gameMonth()):null,gap=guestGoal?Math.max(0,o.guests-park.guests):0,rate=growthRates(),needed=remaining!==null?gap/remaining:null;
+        return {o:o,risk:risk,pref:pref,guestGoal:guestGoal,gap:gap,remaining:remaining,needed:needed,rate:rate,urgent:guestGoal&&gap>0&&(remaining!==null&&(!rate||rate.net<needed*1.1)||o.type==='guestsAndRating'&&(!rate||rate.net<=0))};
+    }
+    function scenarioText(s){
+        var c=scenarioStrategy(s),o=c.o,result='Scenario: '+(o.status==='completed'?'completed | free roam':o.status==='failed'?'FAILED':o.type);
+        if(c.guestGoal){result+=' | guests '+park.guests+'/'+o.guests+(c.remaining!==null?' | '+c.remaining.toFixed(1)+' months left | need +'+Math.ceil(c.needed)+'/month':'');if(c.rate)result+=' | actual net '+Math.round(c.rate.net)+'/month; in '+Math.round(c.rate.arrivals)+' out '+Math.round(c.rate.departures);}
+        if(o.ratingFloor)result+=' | rating '+park.rating+'/'+o.ratingFloor+(o.type==='guestsAndRating'?' | warnings '+o.warningDays+'/29 days':'')+(c.risk===2?' | RATING PROTECTION':c.risk===1?' | RATING WATCH':o.type==='guestsBy'&&park.rating<o.ratingFloor?' | rating monitored for deadline':'');
+        if(o.type==='parkValueBy'||o.type==='repayLoanAndParkValue')result+=' | value '+money(park.value||0)+'/'+money(o.value)+(o.type==='repayLoanAndParkValue'?' | loan '+money(park.bankLoan):' | '+Math.max(0,o.year*8-gameMonth()).toFixed(1)+' months left');
+        if(objectiveCoaster(o))result+=' | qualifying distinct coasters '+scenarioCoasterCount(o)+'/10'+(o.type==='10RollercoastersLength'?' | min length '+o.length+'; native length may be unavailable':'');
+        if(o.type==='finish5Rollercoasters')result+=' | complete the five original protected tracks (manual track-completion support not implemented)';
+        if(o.type==='monthlyRideIncome'||o.type==='monthlyFoodIncome'){var inc=objectiveMonthly(o);result+=' | previous month '+(inc===null?'unavailable':money(inc))+'/'+money(o.income);}
+        if(c.pref.gentle)result+=' | gentle guests | preferred I about '+(c.pref.limit/100).toFixed(2);if(c.pref.intense)result+=' | thrill-seeking guests';
+        return result;
+    }
+    function scenarioBuildBias(kind){
+        var o=scenarioObjective(),risk=ratingRisk(o),pref=guestPreference();
+        if(pref.gentle)return {gentle:65,water:35,transport:20,shop:45,thrill:-25,rollercoaster:15}[kind.cat]||0;
+        if(risk===2)return {gentle:30,water:20,transport:15,shop:45,thrill:0,rollercoaster:5}[kind.cat]||0;
+        if(o.type==='monthlyFoodIncome'&&objectiveMonthly(o)<o.income)return kind.cat==='shop'?100:0;
+        if(objectiveCoaster(o))return kind.cat==='rollercoaster'?100:0;
+        if((o.type==='parkValueBy'||o.type==='repayLoanAndParkValue')&&park.value<o.value)return {rollercoaster:65,thrill:40,water:30,gentle:20}[kind.cat]||0;
+        if(o.type==='monthlyRideIncome'&&objectiveMonthly(o)<o.income)return kind.cat==='shop'?0:45;
+        if((o.type==='guestsBy'||o.type==='guestsAndRating')&&park.guests<o.guests){return {gentle:10,water:15,shop:25,thrill:15,rollercoaster:35}[kind.cat]||0;}
+        return 0;
+    }
+    function scenarioBuildPriority(kind,essential){
+        var o=scenarioObjective(),pref=guestPreference(),risk=ratingRisk(o);
+        if(essential)return null;
+        // Actual low-intensity guests warrant gentle designs. This does not ban coasters.
+        // Rating and visitor count are different objectives: a coaster can improve both.
+        if(pref.gentle)return {gentle:3.5,water:3,transport:2,shop:2,thrill:1,rollercoaster:3.2}[kind.cat]||0;
+        if(o.type==='monthlyFoodIncome'&&objectiveMonthly(o)<o.income&&kind.cat==='shop')return 5;
+        if(objectiveCoaster(o)&&kind.cat==='rollercoaster')return 5;
+        // Deadline urgency drives advertising, hiring and actual guest services, not an
+        // unconditional flat-ride priority. Keep the chosen construction style.
+        return null;
+    }
+    // Advertising. v0.5.8 exposes the native action, but not a readable active
+    // campaign list. We track observed accepted native actions plus expiry, and
+    // conservatively hold on loading an older save with unknown marketing expense.
+    var CAMPAIGNS=['Free park entry','Free ride','Half-price entry','Free food / drink','Park advertising','Ride advertising'],CAMPAIGN_COST=[500,500,500,500,3500,2000];
+    function marketingSpend(m){try{var a=park.getMonthlyExpenditure('marketing');return a&&Number.isFinite(a[m])?Math.max(0,-a[m]):0;}catch(e){return 0;}}
+    function marketingLedger(){
+        var x=state.marketingLedger;if(!x||!x.active){x=state.marketingLedger={active:{},history:{},spend:{},observed:false,unknownUntil:0};}
+        if(!x.observed){x.observed=true;if(marketingSpend(0)||marketingSpend(1))x.unknownUntil=gameWeek()+7;}
+        if(!x.history)x.history={};if(!x.spend)x.spend={};return x;
+    }
+    function observedCampaign(args,source){
+        if(!args||!Number.isInteger(args.type)||args.type<0||args.type>=CAMPAIGNS.length||!Number.isInteger(args.duration)||args.duration<=0||args.duration>=256)return;
+        var ledger=marketingLedger(),w=gameWeek(),old=ledger.active[args.type],stamp=date.ticksElapsed;
+        if(old&&old.stamp===stamp&&old.item===args.item&&old.duration===args.duration)return;
+        ledger.active[args.type]={item:args.item,duration:args.duration,start:w,until:w+args.duration+1,stamp:stamp,guests:park.guests,admissions:Number.isFinite(park.totalAdmissions)?park.totalAdmissions:null,source:source};
+        var month=date.monthsElapsed;ledger.spend[month]=(ledger.spend[month]||0)+CAMPAIGN_COST[args.type]*args.duration;
+        Object.keys(ledger.spend).forEach(function(k){if(+k<month-2)delete ledger.spend[k];});persistPark();
+    }
+    function observeMarketing(e){if(!supported()||!e||e.action!=='parkmarketing'||!validResult(e.result))return;restorePark();observedCampaign(e.args,'native');}
+    function activeMarketing(ledger){
+        var w=gameWeek(),out=[];Object.keys(ledger.active).forEach(function(k){var a=ledger.active[k];if(!a||!Number.isFinite(a.until)){delete ledger.active[k];return;}
+            if(w<a.until){out.push(+k);return;}
+            var admitted=a.admissions!==null&&Number.isFinite(park.totalAdmissions)?park.totalAdmissions-a.admissions:null,delta=park.guests-a.guests;
+            ledger.history[k]={week:w,net:delta,admitted:admitted,weak:admitted!==null&&admitted<=0};
+            delete ledger.active[k];state.trace.push('Marketing ended: '+CAMPAIGNS[k]+' | net guests '+delta+' | arrivals '+(admitted===null?'unknown':admitted)+' (not causal attribution)');
+        });return out;
+    }
+    function marketingCashLimit(s,c,ledger){
+        if(s.noMoney)return 0;
+        var free=Math.max(0,s.cash-financeReserve(s)),spent=Math.max(marketingSpend(0),ledger.spend[s.month]||0),share=c.urgent?[.10,.20,.32][state.profile]:[.06,.12,.20][state.profile];
+        return Math.max(0,Math.min(Math.floor((free+spent)*share)-spent,Math.floor(free*(c.urgent?.45:.25))));
+    }
+    function marketingPlan(s){
+        if(!state.marketing||s.noMoney||!park.getFlag('open')||park.getFlag('forbidMarketingCampaigns')||date.ticksElapsed<state.marketingRetryUntil)return null;
+        var c=scenarioStrategy(s),ledger=marketingLedger(),active=activeMarketing(ledger),week=gameWeek();
+        if(c.o.status==='failed'||c.risk===2||c.o.type==='guestsAndRating'&&c.risk!==0||week<ledger.unknownUntil)return null;
+        var rides=map.rides.filter(function(r){return r.classification==='ride'&&r.status==='open';});
+        if(!rides.length||active.length>=[1,2,3][state.profile])return null;
+        var sample=sampleGuests(),poor=sample.n>=8&&sample.low/sample.n>=.25,capacity=Number.isFinite(park.suggestedGuestMaximum)?park.suggestedGuestMaximum:null,lowRating=Number.isFinite(park.rating)&&park.rating<650;
+        if(lowRating||sample.n>=8&&sample.happy/sample.n<115)return null;
+        var normalNeed=capacity!==null&&capacity>0&&park.guests<capacity*.72&&(c.rate===null?park.guests<capacity*.3:c.rate.net<Math.max(10,capacity*.10)),falling=c.rate&&c.rate.net<0;
+        var needed=c.urgent||c.guestGoal&&c.gap>0&&c.o.type==='guestsAndRating'||normalNeed||falling;
+        if(!needed||c.guestGoal&&c.gap===0||poor&&!c.urgent)return null;
+        var wait=function(r){return (r.stations||[]).reduce(function(m,t){return Math.max(m,t.queueTime||0);},0);};
+        var choices=[],entry=entryAllowed()&&park.entranceFee>0?park.entranceFee:0,initial=park.guestInitialCash||0;
+        function offer(type,item,score,label){var h=ledger.history[type];if(active.indexOf(type)>=0||h&&h.weak&&week-h.week<2)return;choices.push({type:type,item:item,score:score,label:label});}
+        offer(4,0,c.urgent?100:75,'Park-wide visitor acquisition');
+        var suitable=rides.filter(function(r){var rv=rating(r);return rv&&rv[0]>=250&&rv[1]<=c.pref.limit+150&&wait(r)<12&&(!Number.isFinite(r.downtime)||r.downtime<20);}).sort(function(a,b){return (b.excitement||0)-(a.excitement||0)||wait(a)-wait(b);});
+        if(suitable.length){var r=suitable[0];offer(5,r.id,c.urgent?92:80+(wait(r)<3?8:0),'Advertise '+r.name);
+            if(rideTicketsAllowed()&&r.price&&r.price[0]>0&&wait(r)<5&&(!Number.isFinite(r.profit)||r.profit>=0))offer(1,r.id,poor?96:62,'Free ride voucher: '+r.name);}
+        if(entry>0&&initial>0){var dear=entry/initial;offer(2,0,dear>=.40?108:70,'Half-price entry');if(rideTicketsAllowed()&&entry<=initial*.18)offer(0,0,c.urgent?95:66,'Free entry; preserve spending inside');}
+        var foods=map.rides.filter(function(r){return r.status==='open'&&(r.type===28||r.type===30)&&r.object&&Number.isInteger(r.object.shopItem)&&r.object.shopItem>=0&&r.object.shopItem<255;});
+        if(foods.length)offer(3,foods[0].object.shopItem,poor?99:60,'Free food/drink voucher');
+        // When guests are short of money, prefer actual ATM/pricing intervention.
+        // Deadline objectives can still buy affordable, targeted promotions.
+        if(poor&&!c.urgent)return null;
+        choices.sort(function(a,b){return b.score-a.score;});var limit=marketingCashLimit(s,c,ledger);
+        for(var i=0;i<choices.length;i++){var ch=choices[i],maxWeeks=[2,4,c.urgent?6:4][state.profile],dur=Math.min(maxWeeks,Math.floor(limit/CAMPAIGN_COST[ch.type]));if(c.remaining!==null)dur=Math.min(dur,Math.max(2,Math.ceil(c.remaining*4)));
+            if(dur<2)continue;
+            return {marketing:true,action:'parkmarketing',args:{type:ch.type,item:ch.item,duration:dur},label:CAMPAIGNS[ch.type]+' for '+dur+' weeks',reason:ch.label+(c.urgent?' | visitor objective behind pace':''),score:c.urgent?272:140,limit:limit,month:s.month};
+        }return null;
+    }
+    function runMarketing(plan){
+        var round=latestRound(),epoch=state.epoch,generation=state.generation;state.busy=true;outcome(round,'Marketing query');event(round,'PLAN',plan.label+' | '+plan.reason);
+        function alive(){return generation===state.generation&&epoch===state.epoch&&state.running&&supported()&&!context.paused&&state.marketing;}
+        function done(ok,msg){if(generation!==state.generation)return;if(!ok)state.marketingRetryUntil=date.ticksElapsed+256;state.decision=msg;event(round,ok?'MARKETING ACCEPTED':'MARKETING DEFERRED',msg);outcome(round,ok?'Completed':'Deferred');finish();log(msg);}
+        try{context.queryAction(plan.action,plan.args,function(q){try{
+            if(!alive()){done(false,'Marketing interrupted');return;}
+            var fresh=analyse(),cur=marketingPlan(fresh);
+            if(!cur||JSON.stringify(cur.args)!==JSON.stringify(plan.args)||!validResult(q)||!Number.isSafeInteger(q.cost)||q.cost<0||q.cost>Math.min(plan.limit,cur.limit)||fresh.cash-q.cost<financeReserve(fresh)){done(false,'Marketing quote declined: changed demand, restrictions or budget');return;}
+            event(round,'EXECUTE',plan.label+' | '+money(q.cost));
+            context.executeAction(plan.action,plan.args,function(r){try{if(generation!==state.generation)return;if(!validResult(r)){done(false,'Native marketing rejected: '+errorText(r));return;}observedCampaign(plan.args,'AI');state.actions++;done(true,'Done: '+plan.label);}catch(e){done(false,String(e));}});
+        }catch(e){done(false,String(e));}});}catch(e){done(false,String(e));}
+    }
 
     // Park Analysis Engine: read only.
     function analyse() {
@@ -83,16 +256,18 @@
             else if (r.classification === 'stall' || r.classification === 'facility') shops++;
         }
         return { guests: park.guests, rating: park.rating, cash: park.cash, loan: park.bankLoan,
-            noMoney: park.getFlag('noMoney'), open: park.getFlag('open'), rides: actual, openRides: open,
+            maxLoan: park.maxBankLoan, noMoney: park.getFlag('noMoney'), open: park.getFlag('open'), rides: actual, openRides: open,
             shops: shops, staff: counts, litter: map.getAllEntities('litter').length, month: date.monthsElapsed };
     }
 
     // Staffing Engine: conservative target counts, no firings or patrol changes.
     function staffingPlan(s) {
-        var active = s.open && (s.guests > 0 || s.openRides > 0);
+        if(!state.autonomous||!state.staffing)return null;
+        var active = s.open && (s.guests > 0 || s.openRides > 0),risk=ratingRisk();
         var targets = { mechanic: s.openRides ? Math.ceil(s.openRides / 5) : 0,
             handyman: active ? Math.max(1, Math.ceil(s.guests / 150), Math.ceil(s.litter / 20)) : 0,
             security: active && s.guests >= 250 ? Math.ceil(s.guests / 350) : 0 };
+        if(risk&&active){targets.handyman=Math.max(targets.handyman+1,Math.ceil(s.guests/85),Math.ceil(s.litter/5));targets.mechanic=Math.max(targets.mechanic,Math.ceil(s.openRides/3));if(s.guests>=150)targets.security=Math.max(targets.security,Math.ceil(s.guests/200));}
         var types = ['mechanic', 'handyman', 'security'], ids = { handyman: 0, mechanic: 1, security: 2 };
         var orders = { handyman: 7, mechanic: 3, security: 0 }, i, t;
         types.forEach(function(k){state.trace.push('Staff '+k+': '+s.staff[k]+'/'+Math.min(RULES.maxStaffPerType,targets[k]));});
@@ -107,28 +282,254 @@
         return null;
     }
 
-    // Finance Engine: shared last successful repayment month, persisted per park.
-    function financeReserve(s){
-        var funding=Math.max(state.research?fundingChoice(s):0,(park.research&&park.research.funding)||0);
-        return PROFILES[state.profile].reserve+(FUND[funding]||0);
+    // Finance: completed native monthly ledger, safe scenario loan actions, project-only credit.
+    // OpenRCT2 has 8 game months per year; expenditure entries are signed net cash flows.
+    function previousMonthProfit(month){
+        if(!Number.isInteger(month)||month<1||typeof park.getMonthlyExpenditure!=='function')return null;
+        try{var total=0;for(var i=0;i<FINANCE_CATEGORIES.length;i++){var line=park.getMonthlyExpenditure(FINANCE_CATEGORIES[i]);
+            if(!Array.isArray(line)||line.length<2||!Number.isSafeInteger(line[1]))return null;total+=line[1];}
+            return Number.isSafeInteger(total)?total:null;}catch(e){return null;}
     }
+    function researchReserve(s){var f=Math.max(state.autonomous&&state.research?fundingChoice(s):0,(park.research&&park.research.funding)||0);return FUND[f]||0;}
+    function financeReserve(s){return Math.max(RULES.loanFloor,PROFILES[state.profile].reserve)+researchReserve(s);}
+    // The financed construction floor is 1,000 plus R&D; ordinary cash-only plans keep their profile reserve.
+    function loanProjectReserve(s){return RULES.loanFloor+researchReserve(s);}
     function financePlan(s) {
-        if(s.noMoney||s.loan<=0){state.trace.push('Loan blocked: '+(s.noMoney?'no-money park':'no loan'));return null;}
-        var interval=[3,2,0][state.profile], last=state.lastRepayMonth;
-        if(interval&&last!==null&&s.month-last<interval){state.trace.push('Loan blocked: next repayment in '+(interval-(s.month-last))+' month(s)');return null;}
-        var amount=state.profile===2?s.loan:Math.min(RULES.repayment,s.loan), reserve=financeReserve(s);
-        if(s.cash-amount<reserve){state.trace.push('Loan blocked: '+(state.profile===2?'full repayment':'repayment')+' would leave less than reserve + R&D '+money(reserve));return null;}
-        return {action:'parksetloan',args:{value:s.loan-amount},label:'Repay loan: '+money(amount)+(state.profile===2?' (full balance)':''),month:s.month};
+        function blocked(reason){state.trace.push('Loan repayment blocked: '+reason);return null;}
+        if(!autoLoans()||!state.finance)return blocked('disabled');
+        if(s.noMoney||!Number.isSafeInteger(s.loan)||s.loan<=0)return blocked(s.noMoney?'no-money park':'no outstanding loan');
+        if(!Number.isSafeInteger(s.cash)||!Number.isInteger(s.month)||s.month<0)return blocked('invalid finance data');
+        if(date.ticksElapsed<state.financeRetryUntil)return blocked('native loan retry cooldown');
+        var reserve=financeReserve(s),free=Math.max(0,s.cash-reserve),cheat=state.moneyCheatPending&&free>=s.loan;
+        if(!cheat){
+            // The first completed profitable month qualifies, including Year 1.
+            if(state.lastBorrowMonth===s.month)return blocked('borrowed for a project this month');
+            if(state.lastRepayMonth===s.month)return blocked('monthly repayment already completed');
+            if(autoBuild()&&state.expansionProject)return blocked('reserved expansion project; keep its construction funds');
+            var profit=previousMonthProfit(s.month);
+            if(profit===null)return blocked('previous completed month unavailable');
+            state.trace.push('Previous completed month net result: '+money(profit)+' | required '+money(RULES.profitGate)+' | Year '+(Math.floor(s.month/8)+1)+' eligible');
+            if(profit<RULES.profitGate)return blocked('monthly profit below '+money(RULES.profitGate));
+        }
+        var goal=scenarioObjective(),target=cheat||state.profile===2||goal.type==='repayLoanAndParkValue'&&park.value>=goal.value?s.loan:Math.min((state.profile+1)*RULES.repayment,s.loan);
+        var amount=Math.min(target,free);
+        // Standard scheduled repayments use whole 1,000 units unless clearing the final balance.
+        if(!cheat&&state.profile!==2&&amount<s.loan)amount=Math.floor(amount/RULES.loanStep)*RULES.loanStep;
+        if(amount<=0)return blocked('cash reserve + R&D '+money(reserve)+' would be breached');
+        return {action:'parksetloan',args:{value:s.loan-amount},label:'Repay loan: '+money(amount)+(cheat?' (detected money cheat; full balance)':amount===s.loan?' (full balance)':' (monthly payment)'),month:s.month,repayment:amount,cheat:cheat};
+    }
+    function observeMoneyCheat(e){
+        // Native v0.5.8 CheatType: addMoney=16, setMoney=17. Observe only successful player actions;
+        // never invoke a cheat ourselves. A manually added loan is not a money cheat.
+        if(!supported()||!e||e.action!=='cheatset'||!e.args||!e.result||!validResult(e.result)||[16,17].indexOf(e.args.type)<0||!(e.args.param1>0))return;
+        restorePark();if(park.getFlag('noMoney')||!(park.bankLoan>0))return;
+        state.moneyCheatPending=true;persistPark();state.trace.unshift('Money cheat observed; full repayment eligible when affordable');
+    }
+    function financeSnapshot(){return {cash:park.cash,loan:park.bankLoan,maxLoan:park.maxBankLoan,noMoney:park.getFlag('noMoney'),month:date.monthsElapsed};}
+    function loanRoom(s){
+        var goal=scenarioObjective();if(goal.type==='repayLoanAndParkValue'&&park.value>=goal.value)return 0;
+        if(!autoLoans()||!state.borrowing||s.noMoney||!Number.isInteger(s.month)||s.month<0||!Number.isSafeInteger(s.cash)||!Number.isSafeInteger(s.loan)||s.loan<0||!Number.isSafeInteger(s.maxLoan)||s.maxLoan<=s.loan||state.lastRepayMonth===s.month||state.failedBorrowMonth===s.month||date.ticksElapsed<state.financeRetryUntil)return 0;
+        if(state.moneyCheatPending&&s.cash-financeReserve(s)>=s.loan&&s.loan>0)return 0;
+        return Math.max(0,Math.min(s.maxLoan-s.loan,[20000,100000,Infinity][state.profile]));
+    }
+    function roundLoan(deficit,room){
+        if(!(deficit>0)||room<deficit)return 0;
+        return Math.min(room,Math.ceil(deficit/RULES.loanStep)*RULES.loanStep);
+    }
+    function loanPlanning(s,base){
+        if(s.noMoney||!autoLoans()||!state.borrowing||!Number.isSafeInteger(s.cash))return {budget:base,base:base,room:0,available:base,enabled:false};
+        var room=loanRoom(s),available=s.cash-loanProjectReserve(s);
+        return {budget:Math.max(base,Math.max(0,available+room)),base:base,room:room,available:available,enabled:true};
+    }
+    function projectFunding(fin,cost){
+        if(!fin.enabled)return cost<=fin.base?{rank:0,budget:fin.base,finance:null}:null;
+        if(cost>fin.budget)return null;
+        var deficit=Math.max(0,cost-fin.available),credit=roundLoan(deficit,fin.room);
+        if(deficit>0&&!credit)return null;
+        return {rank:cost<=fin.base?0:credit?2:1,budget:fin.budget,finance:{estimate:cost,loanLimit:fin.room,borrowed:0,expected:credit}};
+    }
+    // Called only for a selected concrete construction, before starting it or a quoted mandatory
+    // step. It borrows the rounded shortfall, never the entire available credit line.
+    function fundProject(plan,required,spent,round,alive,done){
+        if(!plan.finance||park.getFlag('noMoney')){done(true);return;}
+        var f=plan.finance,s=financeSnapshot(),reserve=loanProjectReserve(s);
+        if(!alive()||!Number.isSafeInteger(required)||required<0||spent+required>plan.budget){done(false,'project budget or lifecycle changed');return;}
+        var deficit=Math.max(0,required-(s.cash-reserve));if(!deficit){done(true);return;}
+        var remaining=Math.max(0,f.loanLimit-f.borrowed),room=Math.min(remaining,loanRoom(s)),amount=roundLoan(deficit,room);
+        if(!amount){done(false,'need '+money(deficit)+'; loan limit, monthly lock or reserve');return;}
+        var args={value:s.loan+amount},month=s.month,generation=state.generation;
+        function defer(reason){state.financeRetryUntil=date.ticksElapsed+800;event(round,'LOAN DEFERRED',reason);done(false,reason);}
+        event(round,'LOAN QUERY',plan.label+' | need '+money(deficit)+' | request '+money(amount)+' | keep '+money(reserve));
+        try{context.queryAction('parksetloan',args,function(q){try{
+            if(generation!==state.generation)return;
+            if(!alive()){done(false,'loan query interrupted');return;}
+            var live=financeSnapshot(),liveReserve=loanProjectReserve(live),need=Math.max(0,required-(live.cash-liveReserve));
+            if(!need){done(true);return;}
+            if(!validResult(q)){defer('native loan rejected: '+errorText(q));return;}
+            if(live.month!==month||live.loan!==s.loan||roundLoan(need,Math.min(remaining,loanRoom(live)))!==amount||args.value>live.maxLoan){done(false,'loan quote stale; cash, debt or limit changed');return;}
+            event(round,'LOAN EXECUTE','Borrow '+money(amount)+' for '+plan.label);
+            context.executeAction('parksetloan',args,function(r){try{
+                if(generation!==state.generation)return;
+                if(!validResult(r)||park.bankLoan!==args.value){defer('loan execution not verified: '+errorText(r));return;}
+                f.borrowed+=amount;state.lastBorrowMonth=date.monthsElapsed;state.moneyCheatPending=false;state.actions++;persistPark();
+                event(round,'LOAN VERIFIED','Borrowed '+money(amount)+' | balance '+money(park.bankLoan)+' | cash '+money(park.cash));
+                if(!alive()){state.failedBorrowMonth=date.monthsElapsed;persistPark();done(false,'loan accepted; project interrupted, cash retained');return;}
+                if(park.cash-required<loanProjectReserve(financeSnapshot())){done(false,'cash changed after approved loan');return;}
+                done(true);
+            }catch(e){defer(String(e));}});
+        }catch(e){defer(String(e));}});}catch(e){defer(String(e));}
+    }
+
+    // Independent automation modules. User preferences belong to the plugin, not a particular park.
+    var MODULE_KEYS=['autonomous','building','staffing','research','parkControl','selfReview','autoDemolish','pathCleanup','terrainWork','landExpansion','scenarioAware','marketing','financeMaster','finance','borrowing','ridePrices','shopPrices','entryPrices','atm'];
+    function autoBuild(){return state.autonomous&&state.building;}
+    function autoReview(){return state.autonomous&&(state.selfReview||state.pathCleanup);}
+    function autoLoans(){return state.financeMaster;}
+    function pricingEnabled(){return state.ridePrices||state.shopPrices||state.entryPrices;}
+    function loadModules(){try{var v=context.sharedStorage&&context.sharedStorage.get('autonomousParkAI.modules.v1');if(v){MODULE_KEYS.forEach(function(k){if(typeof v[k]==='boolean')state[k]=v[k];});if(Number.isInteger(v.profile)&&v.profile>=0&&v.profile<3)state.profile=v.profile;}}catch(e){console.log('[Park AI] Could not load module preferences: '+String(e));}}
+    function saveModules(){try{if(context.sharedStorage){var v={profile:state.profile};MODULE_KEYS.forEach(function(k){v[k]=state[k];});context.sharedStorage.set('autonomousParkAI.modules.v1',v);}}catch(e){console.log('[Park AI] Could not save module preferences: '+String(e));}}
+    function setModule(k,v){if(MODULE_KEYS.indexOf(k)<0)return;if(state.running)stop('Modules changed; press Start automation.');state[k]=!!v;if(k==='autonomous'&&!state.autonomous)state.recoveryReport=[];state.lastPriceCheck=-9999;state.lastMarketingCheck=-9999;state.alternativeChecks={};saveModules();refresh();}
+    function modulesText(){return 'Modules: '+(state.autonomous?'AI ON':'AI OFF')+' | Loans '+(autoLoans()?'ON':'OFF')+' | Tickets '+(state.ridePrices?'ON':'OFF')+' | Shops '+(state.shopPrices?'ON':'OFF')+' | Entry '+(state.entryPrices?'ON':'OFF')+' | ATM '+(state.atm?'ON':'OFF')+' | Land '+(state.landExpansion&&autoBuild()?'ON':'OFF')+' | Ads '+(state.marketing?'ON':'OFF')+' | Scenario '+(state.scenarioAware?'ON':'OFF');}
+
+    // Pricing uses the game's own calculated value and normal native action limits.
+    // Product prices use small numeric reference values (cost / ordinary / warm / cold), not copied plugin code.
+    // IDs match the documented native ShopItem enum; 255/unknown/non-sellable items stay untouched.
+    var SHOP_PRICE={
+        0:[3,14,14,14],1:[15,30,30,30],2:[1,7,7,8],3:[2,30,30,30],4:[20,35,25,50],
+        5:[3,12,20,10],6:[5,19,19,22],7:[4,16,16,18],8:[4,10,15,6],9:[3,9,9,6],
+        13:[6,21,21,25],15:[5,13,13,11],16:[5,17,17,20],17:[11,22,20,18],18:[9,27,32,24],
+        19:[4,10,10,10],20:[20,37,37,37],21:[4,8,7,10],22:[3,11,15,20],24:[5,19,19,22],
+        25:[4,11,21,10],32:[2,30,30,30],33:[2,30,30,30],34:[2,30,30,30],35:[5,11,11,11],
+        36:[4,13,13,20],37:[3,10,20,10],38:[5,13,11,14],39:[8,15,20,12],40:[7,17,17,20],
+        41:[6,17,17,20],42:[4,13,13,15],43:[5,14,14,16],44:[4,11,19,11],45:[4,10,14,10],
+        46:[3,11,14,11],47:[5,19,19,17],48:[4,8,8,8],52:[5,16,16,20]
+    };
+    var priceCursor=0,priceHistory={},guestSample=null,guestCursor=0;
+    function weatherNow(){try{var c=typeof climate!=='undefined'&&climate.current;if(c)return {rain:['rain','heavyRain','thunder','snow','heavySnow','blizzard'].indexOf(c.weather)>=0,temp:Number.isFinite(c.temperature)?c.temperature:16};}catch(e){}return {rain:false,temp:16};}
+    function rideTicketsAllowed(){return !!(park.getFlag('freeParkEntry')||park.getFlag('unlockAllPrices'));}
+    function entryAllowed(){return !!(!park.getFlag('freeParkEntry')||park.getFlag('unlockAllPrices'));}
+    function priceBound(a){return Math.min(200,Math.max(0,Math.floor(a)));}
+    function sampleGuests(force){
+        var now=date.ticksElapsed;if(!force&&guestSample&&now>=guestSample.tick&&now-guestSample.tick<128)return guestSample;
+        var o={tick:now,n:0,low:0,unserved:0,bad:{},good:{},shopBad:{},cashLow:[],happy:0,spots:[],intensities:[]};
+        try{var gs=map.getAllEntities('guest'),n=Math.min(96,gs.length),cut=Number.isFinite(park.guestInitialCash)?Math.max(20,Math.min(50,Math.round(park.guestInitialCash*.12))):30;
+            for(var i=0;i<n;i++){var g=gs[(guestCursor+i)%gs.length];if(!g||g.isInPark===false||!Number.isFinite(g.cash))continue;o.n++;if(Number.isFinite(g.maxIntensity)&&g.maxIntensity>=0&&g.maxIntensity<=15)o.intensities.push(g.maxIntensity);o.happy+=Number.isFinite(g.happiness)?g.happiness:160;var low=g.cash<=cut,thoughts=g.thoughts||[],seen={};for(var j=0;j<Math.min(5,thoughts.length);j++){var t=thoughts[j];if(!t||t.freshness>2||t.freshness===0||seen[t.type+':'+t.item])continue;seen[t.type+':'+t.item]=true;
+                if(['spent_money','running_out','cant_afford_ride','cant_afford_item'].indexOf(t.type)>=0)low=true;
+                var target=t.type==='bad_value'?o.bad:t.type==='good_value'?o.good:typeof t.type==='string'&&/_much$/.test(t.type)?o.shopBad:null;
+                if(target&&Number.isInteger(t.item)&&t.item>=0)target[t.item]=(target[t.item]||0)+1;
+            }if(low){o.low++;if(Number.isFinite(g.x)&&Number.isFinite(g.y)&&g.x>=0&&g.y>=0)o.cashLow.push({x:g.x/32,y:g.y/32});}}
+            guestCursor=gs.length?(guestCursor+n)%gs.length:0;
+        }catch(e){console.log('[Park AI] Guest finance sample unavailable: '+String(e));}
+        guestSample=o;return o;
+    }
+    function rideLocation(r){try{var st=(r.stations||[]).filter(function(x){return x.start&&Number.isFinite(x.start.x)&&Number.isFinite(x.start.y)&&x.start.x>=0&&x.start.y>=0;})[0];return st?{x:st.start.x/32,y:st.start.y/32}:null;}catch(e){return null;}}
+    function atmDemand(s){
+        var o={target:0,urgent:false,count:0,open:0,lowRatio:0,spots:[],reason:'disabled'};
+        if(!state.atm||s.noMoney||!s.open||s.guests<=0)return o;
+        var machines=map.rides.filter(function(r){return r.type===45;}),positions=machines.filter(function(r){return r.status==='open';}).map(rideLocation).filter(Boolean);
+        var open=machines.filter(function(r){return r.status==='open';}).length, g=sampleGuests(), ratio=g.n?g.low/g.n:0, paid=rideTicketsAllowed()&&map.rides.some(function(r){return r.classification==='ride'&&r.status==='open'&&r.price&&r.price[0]>0;});
+        o.count=machines.length;o.open=open;o.lowRatio=ratio;
+        o.target=s.guests>=100?Math.max(1,Math.ceil(s.guests/[450,325,225][state.profile])):0;
+        if(paid&&s.guests>=50)o.target=Math.max(o.target,1);
+        // Where locations are unknown, only use park-wide demand; do not assume there are no machines nearby.
+        if(g.cashLow.length&&(open===0||positions.length===open))o.spots=g.cashLow.filter(function(p){return !positions.some(function(q){return Math.abs(p.x-q.x)+Math.abs(p.y-q.y)<=20;});});
+        if(g.n>=5&&ratio>=.15){o.target=Math.max(o.target,1);
+            if(o.spots.length>=3&&g.n&&o.spots.length/g.n>=.12)o.target=Math.max(o.target,Math.min(machines.length+1,Math.ceil(s.guests/125)+1));}
+        o.urgent=o.count<o.target&&(open===0&&(paid||ratio>=.15)||ratio>=.25&&o.spots.length>=3);
+        o.reason=o.count+'/'+o.target+' cash machines | '+o.open+' open | '+Math.round(ratio*100)+'% sampled low cash | '+o.spots.length+' distant/unserved';
+        return o;
+    }
+    function priceIdentity(r){return r.id+':'+r.type+':'+r.buildDate+':'+r.name;}
+    function priceDesired(r,slot,s,feedback,w){
+        if(!r||r.status!=='open'||s.noMoney||!Array.isArray(r.price)||!Number.isSafeInteger(r.price[slot])||r.price[slot]<0)return null;
+        var p=state.profile,primary=slot===0,flags=Number.isInteger(r.flags)?r.flags:0,price,why;
+        if(r.classification==='ride'&&primary){
+            if(!state.ridePrices||!rideTicketsAllowed()||!Number.isSafeInteger(r.value)||r.value<=0||r.value>100000||!rating(r)||(flags&((1<<6)|(1<<7)|(1<<10))))return null;
+            var val=r.value;if(entryAllowed()&&park.entranceFee>0)val=Math.floor(val/4);
+            var f=[.48,1.05,1.62][p],pop=r.popularity,complaints=feedback.bad[r.id]||0,good=feedback.good[r.id]||0;
+            var wait=(r.stations||[]).reduce(function(m,x){return Math.max(m,x.queueTime||0);},0);
+            if(Number.isFinite(pop)&&pop>=80&&wait>=5)f+=[.07,.15,.22][p];
+            // Low popularity alone is not evidence that price is the cause. Respond to measured price complaints.
+            if(complaints>=2)f*=.70;else if(Number.isFinite(pop)&&pop<=35&&wait<3&&!w.rain&&feedback.n>=5&&feedback.low/feedback.n<.20&&(!Number.isFinite(r.downtime)||r.downtime<20))f*=.85;else if(good>=2&&wait>=5)f+=.08;
+            if(ratingRisk())f=Math.min(f,.65);price=priceBound(Math.min(val*1.95,val*f));
+            why='ride value '+money(val)+' | popularity '+(Number.isFinite(pop)?pop:'n/a')+' | queue '+wait+'m | value complaints '+complaints;
+        }else{
+            if(!state.shopPrices||r.type===45||r.type===48||r.classification==='ride'&&primary)return null;
+            if(r.type===36){if(!primary)return null;price=ratingRisk()?0:[0,2,4][p];why='toilet fee';}
+            else {
+                var obj=r.object,id=obj?(primary?obj.shopItem:obj.shopItemSecondary):255;
+                if(r.classification==='ride'&&!primary&&(id===255||id===undefined)){if(!(flags&(1<<5)))return null;id=3;}
+                if(!SHOP_PRICE[id])return null;
+                var a=SHOP_PRICE[id],hot=w.temp>=24,cold=w.temp<=12,base=a[hot?2:cold?3:1];
+                var complaints=feedback.shopBad[r.id]||0;
+                if(id===4&&w.rain){price=[80,150,200][p];why='precipitation umbrella price';}
+                else {
+                    price=priceBound(Math.max(a[0]+1,base*(ratingRisk()?.85:[.85,1.05,1.30][p])*(complaints>=2?.82:1)));
+                    why='shop item '+id+' | '+w.temp+' C | price complaints '+complaints;
+                }
+            }
+        }
+        if(price===r.price[slot])return null;
+        var identity=priceIdentity(r),key=r.id+':'+slot,prev=priceHistory[key];
+        // At most one normal reprice per in-game day, but weather changes are handled promptly.
+        var day=date.monthsElapsed+':'+(Number.isInteger(date.day)?date.day:Math.floor(date.ticksElapsed/512));
+        var weatherKey=(w.rain?'wet':'dry')+':'+(w.temp>=24?'hot':w.temp<=12?'cold':'normal');
+        if(prev&&prev.identity===identity&&prev.day===day&&prev.weather===weatherKey&&prev.profile===p)return null;
+        return {pricing:true,action:'ridesetprice',args:{ride:r.id,price:price,isPrimaryPrice:primary},label:'Price '+r.name+' '+(primary?'primary':'secondary')+': '+money(r.price[slot])+' -> '+money(price),reason:why,identity:identity,old:r.price[slot],key:key,day:day,weather:weatherKey,profile:p};
+    }
+    function entrancePrice(s){
+        if(!state.entryPrices||s.noMoney||!entryAllowed()||!Number.isSafeInteger(park.entranceFee)||!Number.isSafeInteger(park.guestInitialCash)||!Number.isSafeInteger(park.totalRideValueForMoney)||park.guestInitialCash<0)return null;
+        var old=park.entranceFee,ratio=ratingRisk()?.30:[.40,.55,.72][state.profile],value=Math.max(0,park.totalRideValueForMoney),target=Math.floor(Math.min(park.guestInitialCash*ratio,value*[.65,.85,.98][state.profile],9990));
+        if(target===old)return null;
+        return {pricing:true,action:'parksetentrancefee',args:{value:target},label:'Park entry: '+money(old)+' -> '+money(target),reason:'park ride value '+money(value)+' | initial guest cash '+money(park.guestInitialCash),old:old};
+    }
+    function pricePlan(s){
+        if(!pricingEnabled()||s.noMoney)return null;
+        var feedback=sampleGuests(),w=weatherNow(),rides=map.rides,n=rides.length*2;
+        // A rotating bounded pass: each slot is visited, including the entrance fee.
+        for(var i=0;i<Math.min(24,n+1);i++){var ix=priceCursor%(n+1);priceCursor=(ix+1)%(n+1);var q=ix===n?entrancePrice(s):priceDesired(rides[Math.floor(ix/2)],ix%2,s,feedback,w);
+            if(q){var retry=priceHistory['retry:'+ (q.key||'entry')];if(retry>date.ticksElapsed)continue;state.trace.push('Pricing: '+q.reason);return q;}}
+        return null;
+    }
+    function runPriceAction(plan){
+        var round=latestRound(),epoch=state.epoch,generation=state.generation;state.busy=true;outcome(round,'Pricing');event(round,'PRICE',plan.label+' | '+plan.reason);
+        function active(){return generation===state.generation&&epoch===state.epoch&&state.running&&supported()&&!context.paused&&!state.dry;}
+        function done(ok,why){if(generation!==state.generation)return;if(!ok)priceHistory['retry:'+(plan.key||'entry')]=date.ticksElapsed+256;event(round,ok?'PRICE VERIFIED':'PRICE DEFERRED',why);outcome(round,ok?'Completed':'Price deferred');state.decision=why;finish();}
+        function current(){if(!active())return null;var s=financeSnapshot();if(plan.action==='parksetentrancefee')return entrancePrice(s);var r=findRide(plan.args.ride);if(!r||priceIdentity(r)!==plan.identity)return null;return priceDesired(r,plan.args.isPrimaryPrice?0:1,s,sampleGuests(),weatherNow());}
+        try{context.queryAction(plan.action,plan.args,function(q){try{if(!active()){if(generation===state.generation)done(false,'Price query interrupted');return;}var c=current();if(!validResult(q)||!c||c.old!==plan.old||JSON.stringify(c.args)!==JSON.stringify(plan.args)){done(false,'Price quote rejected or changed: '+plan.label);return;}
+            event(round,'QUERY OK',plan.action);context.executeAction(plan.action,plan.args,function(r){try{if(generation!==state.generation)return;var live=plan.action==='parksetentrancefee'?park.entranceFee:(findRide(plan.args.ride)||{}).price;var actual=Array.isArray(live)?live[plan.args.isPrimaryPrice?0:1]:live;
+                if(!validResult(r)||actual!==(plan.action==='parksetentrancefee'?plan.args.value:plan.args.price)){done(false,'Native price not verified: '+plan.label);return;}
+                if(plan.key)priceHistory[plan.key]={identity:plan.identity,day:plan.day,weather:plan.weather,profile:plan.profile};state.actions++;done(true,plan.label);
+            }catch(e){done(false,String(e));}});
+        }catch(e){done(false,String(e));}});}catch(e){done(false,String(e));}
     }
 
     // Map Analysis. Flat owned ground for ride footprints; separate expansion and preparation engines below.
     function inside(x,y) { return x > 0 && y > 0 && x < map.size.x - 1 && y < map.size.y - 1; }
-    var tileCache=null,globalZones={};
-    function elements(x,y) { if(!inside(x,y))return [];if(!tileCache)return map.getTile(x,y).elements;var k=x+','+y;return tileCache[k]||(tileCache[k]=map.getTile(x,y).elements); }
+    var tileCache=null,globalZones={},landPreview=null;
+    function rawElements(x,y) { if(!inside(x,y))return [];if(!tileCache)return map.getTile(x,y).elements;var k=x+','+y;return tileCache[k]||(tileCache[k]=map.getTile(x,y).elements); }
+    function saleSetting(g){
+        if(!g||g.hasOwnership||!Number.isInteger(g.ownership))return -1;
+        var flags=g.ownership>15?(g.ownership>>4)&15:g.ownership;
+        if(flags&8)return 0;
+        if((flags&4)&&!g.hasConstructionRights)return 1;
+        return -1;
+    }
+    function previewSetting(p,g){
+        return landPreview&&Math.abs(p.x-landPreview.x)<=landPreview.radius&&Math.abs(p.y-landPreview.y)<=landPreview.radius?saleSetting(g):-1;
+    }
+    function elements(x,y){
+        var es=rawElements(x,y);if(!landPreview)return es;
+        var g=surface(es),setting=previewSetting({x:x,y:y},g);
+        if(setting<0)return es;
+        // Never set ownership on a native tile element. Only substitute a plain JS planning surface.
+        var fake={type:'surface',baseZ:g.baseZ,slope:g.slope,waterHeight:g.waterHeight,parkFences:0,hasOwnership:setting===0,hasConstructionRights:true,ownership:setting===0?2:1};
+        return es.map(function(e){return e===g?fake:e;});
+    }
     function surface(es) { for (var i=0;i<es.length;i++) if (es[i].type === 'surface') return es[i]; return null; }
     function flatPath(es, elevated, level) {
         var ground=surface(es), found=null;
-        if (!ground || !ground.hasOwnership || ground.parkFences || (!elevated&&(ground.slope !== 0 || ground.waterHeight > 0))) return null;
+        if (!ground || !ground.hasOwnership || (!elevated&&(ground.slope !== 0 || ground.waterHeight > 0))) return null;
         for (var i=0;i<es.length;i++) {
             var e=es[i];
             if (e.type === 'surface') continue;
@@ -145,27 +546,41 @@
     // 3D spatial envelope: only known vertical intervals can be shared. Native query remains authoritative.
     function terrainTop(g){return g.baseZ+(g.slope===0?0:(g.slope&16)?32:16);}
     function airFree(es,z,height){return es.every(function(e){if(e.type==='surface')return true;if(e.isGhost)return false;return typeof e.baseZ==='number'&&typeof e.clearanceZ==='number'&&e.clearanceZ>e.baseZ&&(z+height<=e.baseZ||z>=e.clearanceZ);});}
-    function volumeFree(p,z,height,groundOnly){var es=elements(p.x,p.y),g=surface(es);if(!g||!g.hasOwnership||g.parkFences||z<terrainTop(g)||(g.waterHeight>0&&z<=g.waterHeight))return false;
+    function volumeFree(p,z,height,groundOnly){var es=elements(p.x,p.y),g=surface(es);if(!g||!g.hasOwnership||z<terrainTop(g)||(g.waterHeight>0&&z<=g.waterHeight))return false;
         if(groundOnly&&(g.slope!==0||g.baseZ!==z||g.waterHeight>0))return false;return airFree(es,z,height);}
     function freeGround(x,y,z){return volumeFree({x:x,y:y},z,32,true);}
-    function rideFootFree(p,z){return volumeFree(p,z,96,true);}
+    // Owned, above-ground building envelope: water is usable at a safe deck
+    // height. The actual ride/footpath action still decides support limits.
+    function ownedBuildSpace(p,z,height){var es=elements(p.x,p.y),g=surface(es);
+        return !!(g&&g.hasOwnership&&z>=16&&z<=512&&z%8===0&&z>=terrainTop(g)&&
+            (!g.waterHeight||z>g.waterHeight)&&(!park.getFlag('forbidHighConstruction')||z+height-g.baseZ<=144)&&airFree(es,z,height));}
+    function shopFootFree(p,z){return ownedBuildSpace(p,z,32);}
+    function rideFootFree(p,z){return ownedBuildSpace(p,z,96);}
+    function districtSpace(p,z){return ownedBuildSpace(p,z,32);}
+    function districtHeight(p,z){var g=surface(elements(p.x,p.y));return g&&g.waterHeight>0&&z>g.waterHeight?'water deck':heightClass(p,z);}
+    function growthEligible(a,budget){return !!(a&&a.kind&&estimate(a.kind,a.design)<=budget);}
+    function growthRoomMinimum(items){return items.some(function(it){return !it.kind.flat;})?6:items.some(function(it){return it.kind.flat&&!it.kind.tracked;})?12:24;}
     // A dry underground volume is a candidate, not an exemption from native clearance rules.
-    function layeredSpace(p,z,height,allowTransition){var es=elements(p.x,p.y),g=surface(es);if(!g||!g.hasOwnership||g.parkFences||z<16||z>512||z%8)return false;
+    function layeredSpace(p,z,height,allowTransition,es){es=es||elements(p.x,p.y);var g=surface(es);if(!g||!g.hasOwnership||z<16||z>512||z%8)return false;
         if(g.waterHeight>0&&z<=g.waterHeight)return false;
         if(z>=terrainTop(g))return airFree(es,z,height);
         if(g.waterHeight>0||(!allowTransition&&z+height>g.baseZ))return false;
         return airFree(es,z,height);
     }
-    function trackPartFree(p,z){return layeredSpace(p,z,48,true);}
+    // Construction rights permit elevated construction; stay a conservative 32
+    // world units above the highest ground corner, no landscaping or ground access.
+    function rightsTrackVolume(g,z){return !!(g&&!g.hasOwnership&&g.hasConstructionRights&&typeof z==='number'&&z>=terrainTop(g)+32&&z>=g.baseZ+32&&(!g.waterHeight||z>g.waterHeight));}
+    function trackPartFree(p,z,es){es=es||elements(p.x,p.y);var g=surface(es);return g&&g.hasOwnership?layeredSpace(p,z,48,true,es):rightsTrackVolume(g,z)&&z<=512&&z%8===0&&airFree(es,z,48);}
     // Imported loops and banked curves may legitimately share a tile with their own ride.
     // Keep ownership, water and foreign-element checks; the native action is authoritative for own-track clearance.
-    function libraryPartFree(p,z,id){var es=elements(p.x,p.y),g=surface(es);if(!g||!g.hasOwnership||g.parkFences||z<16||z>2032||z%8||g.waterHeight>0&&(z<=g.waterHeight||z<terrainTop(g)))return false;
+    function libraryPartFree(p,z,id,es){es=es||elements(p.x,p.y);var g=surface(es);if(!g||(!g.hasOwnership&&!rightsTrackVolume(g,z))||z<16||z>2032||z%8||g.waterHeight>0&&(z<=g.waterHeight||z<terrainTop(g)))return false;
         return airFree(es.filter(function(e){return !(e.type==='track'&&e.ride===id&&!e.isGhost);}),z,48);}
 
     function stationSpace(p,z){return layeredSpace(p,z,32,false);}
     function heightClass(p,z){var g=surface(elements(p.x,p.y));return !g?'unknown':z<g.baseZ?'underground':z>terrainTop(g)?'elevated':'surface';}
-    function sharedTrackTiles(design,origin,dir,z){var seen={};design.steps.forEach(function(t){t.parts.forEach(function(f){var p=translated(origin,rotate(f,dir)),h=z+f.z;if(elements(p.x,p.y).some(function(e){return e.type==='track'&&!e.isGhost&&typeof e.clearanceZ==='number'&&(h+48<=e.baseZ||h>=e.clearanceZ);}))seen[key(p)]=true;});});return Object.keys(seen).length;}
-    function designFits(design,origin,dir,z){return design.steps.every(function(t){return t.parts.every(function(f){var p=translated(origin,rotate(f,dir));return design.nativeImport?libraryPartFree(p,z+f.z,-1):trackPartFree(p,z+f.z);});});}
+    function sharedTrackTiles(design,origin,dir,z){var w=workCell('cross:'+design.signature+':'+key(origin)+':'+dir+':'+z),seen=w.seen||(w.seen={});for(var i=w.i||0;i<design.steps.length;i++){w.i=i;workCheck();design.steps[i].parts.forEach(function(f){var p=translated(origin,rotate(f,dir)),h=z+f.z;if(elements(p.x,p.y).some(function(e){return e.type==='track'&&!e.isGhost&&typeof e.clearanceZ==='number'&&(h+48<=e.baseZ||h>=e.clearanceZ);}))seen[key(p)]=true;});w.i=i+1;}return Object.keys(seen).length;}
+    function designFits(design,origin,dir,z){var w=workCell('fit:'+design.signature+':'+key(origin)+':'+dir+':'+z);if(w.done)return w.value;
+        var at=w.at||0,part=w.part||0;for(;at<design.steps.length;at++){var t=design.steps[at];for(;part<t.parts.length;part++){w.at=at;w.part=part;workCheck();var f=t.parts[part],p=translated(origin,rotate(f,dir)),es=elements(p.x,p.y);if(stationPiece(t.type)&&!(surface(es)||{}).hasOwnership||!(design.nativeImport?libraryPartFree(p,z+f.z,-1,es):trackPartFree(p,z+f.z,es))){w.done=true;return w.value=false;}}part=0;}w.done=true;return w.value=true;}
 
     // Construction Planner: every new path has a destination; separate corridors unlock a validated future site.
     var CATALOG = [
@@ -255,22 +670,220 @@
         {type:45,name:'Cash machine',piece:262,cat:'shop',estimate:4000}, {type:48,name:'First aid',piece:262,cat:'shop',estimate:4500},
         {type:30,name:'Drink stall',piece:262,cat:'shop',estimate:4000}, {type:28,name:'Food stall',piece:262,cat:'shop',estimate:4000}, {type:36,name:'Toilets',piece:262,cat:'shop',estimate:4000},
         {type:32,name:'Shop',piece:262,cat:'shop',estimate:4000}, {type:35,name:'Information kiosk',piece:264,cat:'shop',estimate:4000} ];
+    // Staged ride catalog. This observes the scenario's FIRST available ride objects,
+    // before normal research or player unlocks. It never changes native research.
+    var CATALOG_STORE='autonomousParkAI.catalog.v1',catalogState=null,catalogInventory=null,catalogNote='Catalog: waiting for park load',catalogRound=0,catalogStorageIssue=false;
+    var ESSENTIALS=[28,30,36]; // food, drinks, toilets
+    var catalogByType={},researchCache=null,researchPending=null,rideObjectCache=null,rideObjectTick=-1,rideObjectGetter=null;
+    CATALOG.forEach(function(k){catalogByType[k.type]=k;});
+    // Native research getters materialise every ride AND scenery research item. Cache the
+    // ride-only projection; one native transfer, not one for every candidate/vehicle.
+    function invalidateInventory(){researchCache=null;researchPending=null;rideObjectCache=null;rideObjectTick=-1;}
+    function researchKey(){var r=park.research,it=r&&r.lastResearchedItem;return r?(r.stage+':'+(it?it.type+':'+it.rideType+':'+it.object:'')):'';}
+    function researchedRides(force){
+        var now=date.ticksElapsed,key=researchKey();
+        if(!force&&researchCache&&now>=researchCache.tick&&now-researchCache.tick<128&&researchCache.key===key)return researchCache.items;
+        var inv=park.research&&park.research.inventedItems;
+        if(!Array.isArray(inv))return null;
+        var items=inv.filter(function(r){return r&&r.type==='ride'&&typeof r.rideType==='number'&&typeof r.object==='number';});
+        researchCache={tick:now,key:key,items:items};return items;
+    }
+    function pendingResearch(){
+        var r=park.research;if(!r)return null;if(r.stage==='finished_all')return [];
+        var now=date.ticksElapsed,key=researchKey();
+        if(slicedRuntime&&researchPending&&now>=researchPending.tick&&now-researchPending.tick<128&&researchPending.key===key)return researchPending.items;
+        var items=r.uninventedItems;if(!Array.isArray(items))return null;
+        researchPending={tick:now,key:key,items:items};return items;
+    }
+    function rideObjectsIndex(){
+        var now=date.ticksElapsed,getter=typeof objectManager!=='undefined'?objectManager.getAllObjects:context.getAllObjects;
+        if(rideObjectCache&&now>=rideObjectTick&&now-rideObjectTick<128&&getter===rideObjectGetter)return rideObjectCache;
+        var idx={slots:{},keys:{}};
+        try{objects('ride').forEach(function(o){if(!o||typeof o.index!=='number')return;
+            var id=String(o.identifier||'').trim().toLowerCase(),legacy=String(o.legacyIdentifier||'').trim().toLowerCase();
+            idx.slots[o.index]=id||legacy;
+            [id,legacy].forEach(function(k,i){if(k&&(!i||k!==id))(idx.keys[k]||(idx.keys[k]=[])).push(o);});
+        });}catch(e){}
+        rideObjectCache=idx;rideObjectTick=now;rideObjectGetter=getter;return idx;
+    }
+    function catalogRecords(inv){
+        var ids=rideObjectsIndex().slots;
+        return inv.filter(function(r){return r&&r.type==='ride'&&typeof r.rideType==='number'&&typeof r.object==='number';}).map(function(r){return {item:r,key:r.rideType+':'+(ids[r.object]?'id:'+ids[r.object]:'slot:'+r.object),slot:r.rideType+':slot:'+r.object};});
+    }
+    function saveCatalog(){if(!catalogState||!supported())return;if(typeof context.getParkStorage!=='function'){catalogStorageIssue=true;return;}try{context.getParkStorage('Autonomous Park AI').set(CATALOG_STORE,catalogState);catalogStorageIssue=false;}catch(e){catalogStorageIssue=true;}}
+    function ensureCatalog(force){
+        if(catalogState||!supported())return;
+        try{
+            var stored=null;try{if(typeof context.getParkStorage==='function')stored=context.getParkStorage('Autonomous Park AI').get(CATALOG_STORE);else catalogStorageIssue=true;}catch(e){catalogStorageIssue=true;}
+            if(stored&&stored.schema===1&&stored.base&&stored.admitted&&typeof stored.base==='object'&&typeof stored.admitted==='object'){catalogState=stored;catalogNote='Catalog: restored first-observed scenario inventory';return;}
+            var inv=researchedRides(true);if(!inv)return;var records=catalogRecords(inv);if(!force&&!records.length)return;
+            catalogState={schema:1,base:{},admitted:{},ready:false,source:'first-observed',month:date.monthsElapsed};
+            records.forEach(function(r){catalogState.base[r.key]=true;});saveCatalog();catalogNote='Catalog: '+records.length+' starting ride objects captured';
+        }catch(e){catalogNote='Catalog: initial snapshot unavailable; retrying';}
+    }
+    function constructionInventory(){return catalogInventory===null?(researchedRides(!slicedRuntime)||[]):catalogInventory;}
+    function catalogKind(type){return catalogByType[type];}
+    function rideTypeCount(kind,rides){return rides.reduce(function(n,r){return n+(r.type===kind.type?1:0);},0);}
+    function flatDemand(kind,rides){return rides.some(function(r){return r.type===kind.type&&r.status==='open'&&Array.isArray(r.stations)&&r.stations.some(function(st){return st&&typeof st.queueTime==='number'&&isFinite(st.queueTime)&&st.queueTime>=RULES.duplicateQueueMinutes;});});}
+    function flexibleTrack(kind){return kind.tracked&&(kind.cat==='rollercoaster'||kind.cat==='water');}
+    // A third (and subsequent) layout needs evidence from the existing OPEN rides,
+    // not simply a large cash balance or guest count. No-money parks use queues only.
+    function provenTrackDemand(kind,s,rides){
+        var same=rides.filter(function(r){return r.type===kind.type;});
+        if(same.length<2||!same.every(function(r){return r.status==='open'&&(s.noMoney||typeof r.profit==='number'&&isFinite(r.profit)&&r.profit>0);}))return false;
+        return flatDemand(kind,rides)||!s.noMoney&&same.every(function(r){return typeof r.popularity==='number'&&r.popularity>=75;});
+    }
+    function rideTypeTarget(kind,s,budget,rides){
+        if(!kind.flat)return Math.max(1,Math.ceil(s.guests/250));
+        // Flat rides and ordinary tracked attractions share the same demand
+        // gate in every profile. Rails alone do not justify a duplicate.
+        if(!flexibleTrack(kind))return flatDemand(kind,rides)?RULES.rideTypeCap:1;
+        var count=rideTypeCount(kind,rides);
+        if(flexibleTrack(kind)&&count>=2)return provenTrackDemand(kind,s,rides)?count+1:count;
+        var target=state.profile===2?RULES.rideTypeCap:Math.max(1,Math.ceil(s.guests/180),state.profile===1&&s.rides>=3&&!s.noMoney&&budget>=500000?2:0);
+        return Math.min(RULES.rideTypeCap,target);
+    }
+    function canAddRideType(kind,s,budget,rides){return !kind.flat||rideTypeCount(kind,rides)<rideTypeTarget(kind,s,budget,rides);}
+    function catalogBuildable(k,budget,calendar){return !!(k&&k.estimate<=budget&&!(state.cooldown[k.type]>state.cycles)&&(!k.flat||calendar.allowed)&&(!k.tracked||state.legacyTracks&&(!k.advanced||state.selfReview)&&!(k.importOnly&&state.trackSource===3))&&(k.type!==45||state.atm));}
+    // Remember genuine bounded searches, not merely catalog enumeration. The
+    // evidence expires on a new build, settings change, budget increase or after
+    // a bounded planning epoch. Newly unlocked types automatically enter the comparison.
+    function noteAlternative(kind,s,budget,rides){
+        if(flexibleTrack(kind))state.alternativeChecks[kind.type]={cycle:state.cycles,count:rideTypeCount(kind,rides),budget:budget,source:state.trackSource,profile:state.profile};
+    }
+    function repeatAlternatives(kind,s,budget,rides,inventory){
+        var count=rideTypeCount(kind,rides);
+        if(!flexibleTrack(kind)||count<2)return [];
+        var researched={};(inventory||[]).forEach(function(r){if(r.type==='ride')researched[r.rideType]=true;});
+        return CATALOG.filter(function(k){
+            if(k.type===kind.type||!flexibleTrack(k)||k.cat!==kind.cat||!researched[k.type]||!catalogBuildable(k,budget,{allowed:true})||rideTypeCount(k,rides)>=count||!canAddRideType(k,s,budget,rides))return false;
+            var checked=state.alternativeChecks[k.type];
+            return !checked||checked.source!==state.trackSource||checked.profile!==state.profile||checked.count!==rideTypeCount(k,rides)||state.cycles-checked.cycle>96||budget>checked.budget*1.25;
+        });
+    }
+    function repeatAllowed(kind,s,budget,rides,inventory){return !repeatAlternatives(kind,s,budget,rides,inventory).length;}
+    function liveTypeAllowed(kind,budget){if(!kind.flat)return true;var rides=map.rides,s={guests:park.guests,rides:rides.filter(function(r){return r.classification==='ride';}).length,noMoney:park.getFlag('noMoney')};if(!canAddRideType(kind,s,budget,rides))return false;if(!flexibleTrack(kind)||rideTypeCount(kind,rides)<2)return true;var inventory=researchedRides(!slicedRuntime);return !!inventory&&repeatAllowed(kind,s,budget,rides,inventory);}
+    function stageCatalog(inv,s,budget,calendar,advance){
+        ensureCatalog(true);
+        if(!catalogState)return {items:inv,foundation:false,needRide:false,services:[]};
+        var c=catalogState,records=catalogRecords(inv),changed=false;
+        // A loaded ride object may expose its stable identifier only after the first
+        // park callback. Promote the initial slot fallback instead of treating it
+        // as a newly unlocked vehicle.
+        if(advance)records.forEach(function(r){if(r.key!==r.slot){[c.base,c.admitted].forEach(function(table){if(table[r.slot]){table[r.key]=true;delete table[r.slot];changed=true;}});}});
+        function isBase(r){return !!(c.base[r.key]||c.base[r.slot]);}
+        function isAdmitted(r){return !!(c.admitted[r.key]||c.admitted[r.slot]);}
+        var base=records.filter(isBase),additions=records.filter(function(r){return !isBase(r)&&!isAdmitted(r);});
+        var types={};records.forEach(function(r){types[r.item.rideType]=true;});
+        var opened={},rideCounts={},liveRides=map.rides;liveRides.forEach(function(r){if(r.status==='open')opened[r.type]=true;rideCounts[r.type]=(rideCounts[r.type]||0)+1;});
+        var missing=ESSENTIALS.filter(function(t){return types[t]&&!opened[t];});
+        var anyShop=map.rides.some(function(r){return r.status==='open'&&(r.classification==='stall'||r.classification==='facility');});
+        // If a scenario offers no essentials yet, a researched ordinary stall can satisfy
+        // the opening requirement. Never require facilities that aren't available.
+        var normalShops=[28,30,36,32,35,48].filter(function(t){return types[t];});
+        if(!missing.length&&!anyShop&&normalShops.length)missing=[normalShops[0]];
+        // A sandbox may be emptied in an existing save. A stored ready flag
+        // must never send an empty park straight to expensive coaster ranking.
+        if(advance&&state.running&&c.ready&&!s.rides){c.ready=false;changed=true;}
+        var foundation=!c.ready&&!(s.openRides>0&&!missing.length)||state.running&&!s.rides;
+        if(!foundation&&!c.ready&&advance){c.ready=true;changed=true;}
+        function canBuildRide(r){var k=catalogKind(r.item.rideType);return k&&k.flat&&catalogBuildable(k,budget,calendar);}
+        function canBuildCompact(r){var k=catalogKind(r.item.rideType);return canBuildRide(r)&&!k.tracked;}
+        function admitGroup(group){if(!advance||!group.length)return;group.forEach(function(r){if(!isBase(r)&&!isAdmitted(r)){c.admitted[r.key]=true;changed=true;}});}
+        var emergency=[];
+        if(foundation){
+            // The first attraction comes before expansion. When an original type cannot
+            // supply a needed service, grant only that service, not the entire cheat list.
+            if(s.rides>0||!base.some(canBuildRide)&&!additions.some(canBuildRide)){
+                missing.forEach(function(t){if(!base.some(function(r){return r.item.rideType===t;}))emergency=emergency.concat(additions.filter(function(r){return r.item.rideType===t;}));});
+            }
+            // Do not wait for an entire coaster index when a single newly unlocked
+            // compact ride could establish the park. Original compact rides win.
+            var hasCompact=records.some(function(r){return (isBase(r)||isAdmitted(r))&&canBuildCompact(r);});
+            if(s.openRides===0&&(!base.some(canBuildRide)||!hasCompact&&additions.some(canBuildCompact)||state.noSiteRounds>=3)){
+                var fallback=additions.filter(canBuildRide).sort(function(a,b){return Number(canBuildCompact(b))-Number(canBuildCompact(a))||catalogKind(a.item.rideType).estimate-catalogKind(b.item.rideType).estimate||a.item.rideType-b.item.rideType;})[0];
+                if(fallback&&(!records.some(function(r){return isAdmitted(r)&&canBuildRide(r);})||!hasCompact&&canBuildCompact(fallback)||state.noSiteRounds>=3&&state.noSiteRounds%3===0))emergency=emergency.concat(additions.filter(function(r){return r.item.rideType===fallback.item.rideType;}));
+            }
+            // One narrowly targeted group per foundation decision, never a bulk unlock.
+            if(emergency.length)admitGroup(emergency.filter(function(r){return r.item.rideType===emergency[0].item.rideType;}));
+        }else if(advance&&additions.length){
+            // Add one type (its currently available vehicles) per regular construction
+            // decision; rank cheap metadata only, not track geometries.
+            var groups={};additions.forEach(function(r){groups[r.item.rideType]=true;});
+            var pool=Object.keys(groups).map(Number).sort(function(a,b){var x=catalogKind(a),y=catalogKind(b);return (y?buildPriority(y,false):0)-(x?buildPriority(x,false):0)||(x?x.estimate:Infinity)-(y?y.estimate:Infinity)||a-b;});
+            var groupType=pool[0];admitGroup(additions.filter(function(r){return r.item.rideType===groupType;}));
+        }
+        var allowed=base.concat(records.filter(function(r){return !isBase(r)&&isAdmitted(r);}));
+        if(advance&&(changed||catalogStorageIssue))saveCatalog();
+        // Keep the entire admitted object set for native imported-vehicle matching,
+        // even though only a few ride types are evaluated in this round.
+        catalogInventory=allowed.map(function(r){return r.item;});
+        var scoped=catalogInventory.slice(),needRide=foundation&&s.openRides===0&&s.rides===0,services=[];
+        if(foundation){
+            var ridesOnly=scoped.filter(function(r){return canBuildRide({item:r});});
+            services=missing.filter(function(t){return scoped.some(function(r){return r.rideType===t;});});
+            if(needRide&&ridesOnly.length)scoped=ridesOnly;
+            else if(services.length&&(s.rides>0||!ridesOnly.length)&&state.noSiteRounds%4!==3){
+                scoped=scoped.filter(function(r){return services.indexOf(r.rideType)>=0;});
+            }else if(s.openRides===0&&map.rides.some(function(r){return r.classification==='ride'&&r.status==='testing';})&&!services.length)scoped=[];
+        }
+        // Even when everything was already unlocked before the plugin first saw the park,
+        // don't rank every tracked type at once. One preferred high-priority candidate
+        // plus a rotating set keeps all admitted types reachable.
+        var trackTypes=CATALOG.filter(function(k){return k.tracked&&catalogBuildable(k,budget,calendar)&&canAddRideType(k,s,budget,liveRides)&&repeatAllowed(k,s,budget,liveRides,inv)&&scoped.some(function(r){return r.rideType===k.type;});});
+        trackTypes.sort(function(a,b){var ac=rideCounts[a.type]||0,bc=rideCounts[b.type]||0,bp=buildPriority(b,false),ap=buildPriority(a,false);if(state.profile===2){bp=varietyPriority(b,bc,bp);ap=varietyPriority(a,ac,ap);}return bp-ap||ac-bc||a.estimate-b.estimate||a.type-b.type;});
+        var compactFoundation=foundation&&needRide&&scoped.some(function(r){return canBuildCompact({item:r});})&&state.noSiteRounds%3!==2;
+        if(compactFoundation)trackTypes=[];
+        var limit=[1,2,3][state.profile],round=advance?catalogRound++:catalogRound;
+        if(trackTypes.length>limit){
+            var pinned=limit>1?trackTypes.slice(0,1):[],rotating=trackTypes.slice(pinned.length);
+            if(state.profile===2&&pinned.length&&coasterTier(pinned[0])===2&&scenarioBuildPriority(pinned[0],false)===null){
+                // Always rotate one slot through ALL remaining types. In the third
+                // slot prefer another major coaster, rotating majors too.
+                var next=rotating[round%rotating.length];pinned.push(next);
+                rotating=rotating.filter(function(k){return k!==next;});
+                var major=rotating.filter(function(k){return coasterTier(k)===2;});
+                if(major.length&&round%3!==2){var second=major[Math.floor(round/3)%major.length];pinned.push(second);rotating=rotating.filter(function(k){return k!==second;});}
+            }
+            var take=limit-pinned.length,offset=rotating.length?(round*Math.max(1,take))%rotating.length:0;
+            trackTypes=pinned.concat(rotating.slice(offset).concat(rotating.slice(0,offset)).slice(0,take));
+        }
+        var selected={};trackTypes.forEach(function(k){selected[k.type]=true;});
+        scoped=scoped.filter(function(r){var k=catalogKind(r.rideType);return !k||!k.tracked||selected[k.type];});
+        var waiting=records.length-allowed.length;
+        catalogNote='Catalog '+(foundation?'FOUNDATION':'EXPANDING')+' | standard '+base.length+' | allowed '+allowed.length+'/'+records.length+' | pending '+waiting;
+        if(foundation&&missing.length)catalogNote+=' | basics '+missing.length+' remaining';if(catalogStorageIssue)catalogNote+=' | session only';
+        state.trace.unshift(catalogNote);state.trace.push('Catalog: '+trackTypes.length+' tracked types selected; '+waiting+' ride objects waiting; source = first observed park inventory');
+        return {items:scoped,foundation:foundation,needRide:needRide,services:services,waiting:waiting};
+    }
     // Research engine: only normal funding/priority actions, never unlocks objects directly.
     var CATS=['transport','gentle','rollercoaster','thrill','water','shop','scenery'];
     var FUND=[0,1000,2000,4000], FUND_NAMES=['None','Minimum','Normal','Maximum'];
-    function categoryCounts(){var out={};var rr=park.research&&park.research.inventedItems||[], types={};rr.forEach(function(r){if(r.type==='ride'&&r.category)types[r.rideType]=r.category;});CATALOG.forEach(function(k){types[k.type]=k.cat;});map.rides.forEach(function(r){var cat=types[r.type];if(cat)out[cat]=(out[cat]||0)+1;});return out;}
-    function fundingChoice(s){var r=park.research;if(!r||!Array.isArray(r.uninventedItems)||!r.uninventedItems.length||r.stage==='finished_all')return 0;var p=PROFILES[state.profile], free=Math.max(0,s.cash-p.reserve), f=p.researchMax; if(s.noMoney)return 3;while(f>0&&(FUND[f]>free*0.12||s.cash<p.reserve+FUND[f]))f--;return f;}
-    function projectBudget(s){var p=PROFILES[state.profile];return s.noMoney?Infinity:Math.max(0,Math.floor((s.cash-p.reserve-(FUND[Math.max(state.research?fundingChoice(s):0,((park.research&&park.research.funding)||0))]||0) )*p.share));}
-    function styleBias(k){if(state.profile===2)return {rollercoaster:100,thrill:55,water:25,gentle:-25,shop:0}[k.cat]||0;return k.cat==='thrill'||k.advanced?PROFILES[state.profile].thrillBias:0;}
-    function buildPriority(kind,essential){return state.profile===2?(essential?5:({rollercoaster:4,thrill:3,water:2,gentle:1}[kind.cat]||0)):0;}
+    function categoryCounts(){var out={};var rr=researchedRides(!slicedRuntime)||[], types={};rr.forEach(function(r){if(r.type==='ride'&&r.category)types[r.rideType]=r.category;});CATALOG.forEach(function(k){types[k.type]=k.cat;});map.rides.forEach(function(r){var cat=types[r.type];if(cat)out[cat]=(out[cat]||0)+1;});return out;}
+    function fundingChoice(s){var r=park.research;if(!r||r.stage==='finished_all')return 0;var pending=pendingResearch();if(!pending||!pending.length)return 0;var p=PROFILES[state.profile], free=Math.max(0,s.cash-p.reserve), f=p.researchMax; if(s.noMoney)return 3;while(f>0&&(FUND[f]>free*0.12||s.cash<p.reserve+FUND[f]))f--;return f;}
+    function projectBudget(s){var p=PROFILES[state.profile];return s.noMoney?Infinity:Math.max(0,Math.floor((s.cash-p.reserve-(FUND[Math.max(state.autonomous&&state.research?fundingChoice(s):0,((park.research&&park.research.funding)||0))]||0) )*p.share));}
+    // Coaster tiers are a soft preference, not new ride eligibility rules.
+    // Virginia Reel retains its native gentle category in the catalog.
+    function coasterTier(k){
+        if(k.type===59)return 0;
+        if(k.cat!=='rollercoaster')return -1;
+        if([0,3,15,19,44,51,52,55,56,68,73,75,91,92,96,97,99,102].indexOf(k.type)>=0)return 2;
+        if([4,7,9,10,53,54,65,66,76,87,94,95,98].indexOf(k.type)>=0)return 0;
+        return 1;
+    }
+    function styleBias(k){var sc=scenarioBuildBias(k);if(state.profile===2){var tier=coasterTier(k),extra=tier>=0&&scenarioBuildPriority(k,false)===null?[-20,10,25][tier]:0;return sc+({rollercoaster:100,thrill:55,water:25,gentle:-25,shop:0}[k.cat]||0)+extra;}return sc+(k.cat==='thrill'||k.advanced?PROFILES[state.profile].thrillBias:0);}
+    function buildPriority(kind,essential){if(essential&&ratingRisk())return 6;var sc=scenarioBuildPriority(kind,essential);if(sc!==null)return sc;if(state.profile!==2)return 0;if(essential)return 5;if(kind.cat==='rollercoaster')return [3.4,3.8,4][coasterTier(kind)];return {thrill:3,water:2,gentle:1}[kind.cat]||0;}
+    function varietyPriority(kind,count,base){return flexibleTrack(kind)?base+(count===0?.8:count===1?.4:Math.max(-.25,-.05*(count-2))):kind.flat&&count>0?-1:base;}
     function compareBuild(a,b){return (b.priority||0)-(a.priority||0)||b.score-a.score;}
-    function researchBias(c){return state.profile===2?({rollercoaster:65,thrill:35,water:25,gentle:-20}[c]||0):c==='thrill'?PROFILES[state.profile].thrillBias:0;}
+    function researchBias(c){var bias=scenarioBuildBias({cat:c});return bias+(state.profile===2?({rollercoaster:65,thrill:35,water:25,gentle:-20}[c]||0):c==='thrill'?PROFILES[state.profile].thrillBias:0);}
     function researchPlan(s){
-        var r=park.research,p=PROFILES[state.profile],counts=categoryCounts();
-        if(!r||!Array.isArray(r.uninventedItems)||!Array.isArray(r.priorities)||typeof r.funding!=='number'){state.researchNote='R&D API unavailable';return null;}
-        var pending=r.uninventedItems, ranked=[], mask=0,current=0;
-        CATS.forEach(function(c,i){if(r.priorities.indexOf(c)>=0)current|=1<<i;var n=pending.filter(function(it){return it.category===c;}).length;if(!n){state.trace.push('R&D '+c+': no pending items');return;}
-            var supported=pending.filter(function(it){return it.category===c&&CATALOG.some(function(k){return k.type===it.rideType;});}).length;
+        if(!state.autonomous||!state.research)return null;
+        var r=park.research,p=PROFILES[state.profile],pending=pendingResearch();
+        if(!r||!pending||!Array.isArray(r.priorities)||typeof r.funding!=='number'){state.researchNote='R&D API unavailable';return null;}
+        var ranked=[], mask=0,current=0,counts=pending.length?categoryCounts():{},pendingCounts={},supportedCounts={},priorities=r.priorities;
+        pending.forEach(function(it){if(!it)return;pendingCounts[it.category]=(pendingCounts[it.category]||0)+1;if(catalogByType[it.rideType])supportedCounts[it.category]=(supportedCounts[it.category]||0)+1;});
+        CATS.forEach(function(c,i){if(priorities.indexOf(c)>=0)current|=1<<i;var n=pendingCounts[c]||0;if(!n){state.trace.push('R&D '+c+': no pending items');return;}
+            var supported=supportedCounts[c]||0;
             var base={transport:18,gentle:68,rollercoaster:48,thrill:70,water:24,shop:75,scenery:12}[c];
             var score=base+(supported?18:0)-(counts[c]||0)*9+researchBias(c);
             ranked.push({cat:c,score:score,n:n,supported:supported,bit:1<<i});state.trace.push('R&D '+c+' factors: base '+base+' + support '+(supported?18:0)+' - existing '+(counts[c]||0)*9+' + style '+researchBias(c));});
@@ -286,9 +899,9 @@
         if(!ranked.length)mask=current;
         return {action:'parksetresearchfunding',args:{priorities:mask,fundingAmount:f},score:f<r.funding?110:88,label:state.researchNote};
     }
-    function parkPlan(s){if(!state.parkControl)return null;
-        if(!s.open&&s.openRides>0&&map.rides.some(function(r){return (r.classification==='stall'||r.classification==='facility')&&r.status==='open';}))return {action:'parksetparameter',args:{parameter:1,value:0},score:150,label:'Open park: ride and shop ready'};
-        if(s.open&&s.openRides===0&&s.guests===0)return {action:'parksetparameter',args:{parameter:0,value:0},score:150,label:'Close empty park: prepare attractions'};
+    function parkPlan(s){if(!state.autonomous||!state.parkControl)return null;var goal=scenarioObjective();if(goal.status==='failed')return null;
+        if(!s.open&&s.openRides>0&&((goal.type==='guestsBy'||goal.type==='guestsAndRating')&&ratingRisk(goal)<2||map.rides.some(function(r){return (r.classification==='stall'||r.classification==='facility')&&r.status==='open';})))return {action:'parksetparameter',args:{parameter:1,value:0},score:150,label:'Open park: ride and shop ready'};
+        if(s.open&&s.openRides===0&&s.guests===0&&goal.type!=='guestsBy'&&goal.type!=='guestsAndRating')return {action:'parksetparameter',args:{parameter:0,value:0},score:150,label:'Close empty park: prepare attractions'};
         return null;
     }
     function objects(type) { return typeof objectManager !== 'undefined' ? objectManager.getAllObjects(type) : context.getAllObjects(type); }
@@ -391,23 +1004,24 @@
         persistPark();return delay;
     }
     function clearImportFailure(kind,d){if(d&&d.nativeImport){delete state.importFailures[importedFailureKey(kind,d)];delete nativeDesignCooldown[d.signature];}}
-    function availableLibraryDesigns(kind){return libraryDesigns(kind).filter(function(d){return !importTrackBlocked(kind,d);});}
+    function availableLibraryDesigns(kind){return workOnce('library-ready:'+kind.type,function(){return libraryDesigns(kind).filter(function(d){return !importTrackBlocked(kind,d);});});}
 
     function trackKnowledge(type){return localTracks&&localTracks.knowledge&&localTracks.knowledge[type]||null;}
     function stationPiece(t){return t===1||t===2||t===3;}
     function importVehicle(r,kind){
         if(!r.vehicleKey)return null;
         var key=String(r.vehicleKey).trim().toLowerCase();
-        var found=objects('ride').filter(function(o){return o&&(String(o.identifier||'').trim().toLowerCase()===key||String(o.legacyIdentifier||'').trim().toLowerCase()===key);});
+        var found=rideObjectsIndex().keys[key]||[];
         if(!found.length)return null;
-        var inv=park.research&&park.research.inventedItems||[];
+        var inv=constructionInventory();
         return found.filter(function(o){return (!o.rideType||o.rideType.indexOf(kind.type)>=0)&&inv.some(function(i){return i.type==='ride'&&i.rideType===kind.type&&i.object===o.index;});})[0]||null;
     }
     function importKind(r,kind){
         if(r.format!==2||!r.vehicleKey)return r.type===kind.type;
-        var key=String(r.vehicleKey).trim().toLowerCase(),matching=objects('ride').filter(function(o){return o&&(String(o.identifier||'').trim().toLowerCase()===key||String(o.legacyIdentifier||'').trim().toLowerCase()===key);});
+        var key=String(r.vehicleKey).trim().toLowerCase(),matching=rideObjectsIndex().keys[key]||[];
         // Exact loaded vehicle's current game rideType overrides the legacy TD6 number.
         if(matching.length&&matching.some(function(o){return Array.isArray(o.rideType);}))return Array.isArray(r.types)&&r.types.indexOf(kind.type)>=0&&!!importVehicle(r,kind);
+        if(catalogInventory!==null&&matching.length&&!importVehicle(r,kind))return false;
         return r.type===kind.type;
     }
     function decodeLibraryPiece(r,a,kind){
@@ -490,8 +1104,11 @@
         }return null;
     }
     function libraryDesigns(kind){if(!localTracks||!localTracks.designs||typeof context.getTrackSegment!=='function')return [];
-        if(libraryIndexSource!==localTracks||libraryInventedCount!==(park.research&&park.research.inventedItems||[]).length)clearLibraryJobs();
-        var key=libraryCacheKey(kind);if(!Object.prototype.hasOwnProperty.call(localGeometryCache,key)){var ds=[],records=localTracks.designs.filter(function(r){return (r.type===kind.type||Array.isArray(r.types)&&r.types.indexOf(kind.type)>=0)&&importKind(r,kind);});localGeometryCache[key]=ds;
+        if(libraryIndexSource!==localTracks)clearLibraryJobs();
+        var key=libraryCacheKey(kind);if(!Object.prototype.hasOwnProperty.call(localGeometryCache,key)){
+            // Researching an unrelated ride or scenery must not invalidate previously replayed tracks.
+            var prefix=kind.type+':';Object.keys(localGeometryCache).forEach(function(k){if(k.indexOf(prefix)===0&&k!==key)delete localGeometryCache[k];});libraryJobs=libraryJobs.filter(function(j){return j.kind.type!==kind.type||j.key===key;});
+            var ds=[],records=localTracks.designs.filter(function(r){return (r.type===kind.type||Array.isArray(r.types)&&r.types.indexOf(kind.type)>=0)&&importKind(r,kind);});localGeometryCache[key]=ds;
             if(mobileLibrary()&&records.length)libraryJobs.push({key:key,kind:kind,records:records,at:0,items:ds,generation:state.generation});
             else records.forEach(function(r){var d=replayLocal(kind,r);if(d){if(state.trackSource===2){var a=adaptLibrary(kind,r,d);if(a)ds.push(a);}ds.push(d);}});
         }
@@ -634,14 +1251,14 @@
     function layoutMetrics(d){var m=d.metrics||(d.metrics=designMetrics(d));if(!m.sequence){var a=layoutTokens(d,false),b=layoutTokens(d,true);m.sequence=a;m.mirror=b;m.canonical=[a.join('|'),b.join('|')].sort()[0];}return m;}
     function sequenceSimilarity(a,b){if(!a||!b||!a.length||!b.length)return 0;var size=Math.max(a.length,b.length);if(Math.abs(a.length-b.length)>size*.15)return 0;
         // Bounded edit distance: only similarities at or above 85% need exact calculation.
-        var limit=Math.floor(size*.15+1e-8),prev=[],cur=[],i,j,inf=limit+1;
+        var limit=Math.floor(size*.15+1e-8),prev=new Int32Array(b.length+2),cur=new Int32Array(b.length+2),i,j,inf=limit+1;
         for(j=0;j<=b.length;j++)prev[j]=j<=limit?j:inf;
-        for(i=1;i<=a.length;i++){var lo=Math.max(1,i-limit),hi=Math.min(b.length,i+limit);cur=[];cur[0]=i<=limit?i:inf;cur[lo-1]=lo===1?cur[0]:inf;for(j=lo;j<=hi;j++)cur[j]=Math.min((prev[j]===undefined?inf:prev[j])+1,cur[j-1]+1,(prev[j-1]===undefined?inf:prev[j-1])+(a[i-1]===b[j-1]?0:1));cur[hi+1]=inf;prev=cur;}
+        for(i=1;i<=a.length;i++){var lo=Math.max(1,i-limit),hi=Math.min(b.length,i+limit);cur[0]=i<=limit?i:inf;cur[lo-1]=lo===1?cur[0]:inf;var rowMin=cur[lo-1];for(j=lo;j<=hi;j++){cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));rowMin=Math.min(rowMin,cur[j]);}if(rowMin>limit)return 0;cur[hi+1]=inf;var tmp=prev;prev=cur;cur=tmp;}
         var distance=prev[b.length];return distance<=limit?1-distance/size:0;}
     function compareLayouts(type,d,m){var rev=layoutRevision[type]||0;if(d.library&&d._comparison&&d._comparison.revision===rev)return d._comparison.result;var result=compareLayoutsUncached(type,d,m);if(d.library)Object.defineProperty(d,'_comparison',{value:{revision:rev,result:result},writable:true,configurable:true,enumerable:false});return result;}
-    function compareLayoutsUncached(type,d,m){var archive=state.designArchive[type]||[],sim=0,exact=false,near=false;
+    function compareLayoutsUncached(type,d,m){var archive=state.designArchive[type]||[],sim=0,exact=false,near=false,compared=Object.create(null);
         function compare(signature,old){if(exact)return;if(signature===d.signature||(m.canonical&&old&&old.canonical===m.canonical)){exact=true;sim=1;return;}
-            if(!old)return;var ordered=old.sequence?Math.max(sequenceSimilarity(m.sequence,old.sequence),sequenceSimilarity(m.sequence,old.mirror)):0;
+            if(!old)return;var ck=old.canonical||signature;if(compared[ck])return;compared[ck]=true;var ordered=old.sequence?Math.max(sequenceSimilarity(m.sequence,old.sequence),sequenceSimilarity(m.sequence,old.mirror)):0;
             var heuristic=layoutSimilarity(m,old);near=near||ordered>=.85||(!old.sequence&&heuristic>=.85)||(m.oval&&old.oval&&heuristic>=.85);sim=Math.max(sim,ordered,heuristic);}
         var rejected=state.rejectedLayouts[type]||{},seen=state.seenLayouts[type]||{};if(rejected[d.signature]||seen[d.signature]||(m.canonical&&(rejected[m.canonical]||seen[m.canonical])))return {exact:true,similarity:1,near:true};
         archive.forEach(function(a){compare(a.signature,a.metrics);});
@@ -725,26 +1342,39 @@
         return {advance:advance,result:function(){return result;},progress:function(){return depth+' / '+maxDepth+' | '+visits+' branches';}};
     }
     function buildFreeDesign(kind,seed){var job=createDesignJob(kind,seed);if(!job)return null;while(!job.advance(1000,1000)){}return job.result();}
-    var designJob=null, buildContinuation=null, slicedRuntime=true, planningContinuation=null, libraryJobs=[],libraryIndexSource=null,libraryInventedCount=-1,layoutRevision={};
+    var designJob=null, buildContinuation=null, slicedRuntime=true, planningContinuation=null, libraryJobs=[],libraryIndexSource=null,layoutRevision={};
     function mobileLibrary(){return slicedRuntime&&localTracks&&localTracks.designs&&localTracks.designs.length>0;}
-    function clearLibraryJobs(){libraryJobs=[];libraryIndexSource=localTracks;libraryInventedCount=(park.research&&park.research.inventedItems||[]).length;localGeometryCache={};}
-    function libraryCacheKey(kind){return kind.type+':'+((park.research&&park.research.inventedItems||[]).length)+':'+(state.trackSource===2?'adapt':'original');}
+    function clearLibraryJobs(){libraryJobs=[];libraryIndexSource=localTracks;localGeometryCache={};}
+    function libraryCacheKey(kind){var inv=constructionInventory();return kind.type+':'+inv.filter(function(r){return r.type==='ride'&&r.rideType===kind.type;}).map(function(r){return r.object;}).sort().join(',')+':'+(state.trackSource===2?'adapt':'original');}
     function pumpLibrary(){if(!libraryJobs.length)return;var started=Date.now(),n=0;
-        while(libraryJobs.length&&n<3&&Date.now()-started<6){var job=libraryJobs[0];if(job.generation!==state.generation||job.key!==libraryCacheKey(job.kind)||libraryIndexSource!==localTracks){libraryJobs.shift();delete localGeometryCache[job.key];continue;}
+        while(libraryJobs.length&&n<1&&Date.now()-started<4){var job=libraryJobs[0];if(job.generation!==state.generation||job.key!==libraryCacheKey(job.kind)||libraryIndexSource!==localTracks){libraryJobs.shift();delete localGeometryCache[job.key];continue;}
             if(job.at>=job.records.length){job.done=true;libraryJobs.shift();continue;}var r=job.records[job.at++],d=replayLocal(job.kind,r);n++;
             if(d){warmLibraryMetrics(job.kind,d);if(state.trackSource===2){var a=adaptLibrary(job.kind,r,d);if(a){warmLibraryMetrics(job.kind,a);job.items.push(a);}}job.items.push(d);}
             if(job.at>=job.records.length){job.done=true;libraryJobs.shift();}
+            else if(libraryJobs.length>1){libraryJobs.push(libraryJobs.shift());}
         }
     }
-    function warmLibraryMetrics(kind,d){var m=layoutMetrics(d);if(kind.advanced)compareLayouts(kind.type,d,m);cachedCharacter(kind,d);cachedCharacterScore(kind,d,m);}
+    function warmLibraryMetrics(kind,d){var m=layoutMetrics(d);cachedCharacter(kind,d);cachedCharacterScore(kind,d,m);}
     function cachedCharacter(kind,d){if(!d.library)return trackCharacter(trackProfile(kind.type),d.steps).score;if(d._charScore===undefined)Object.defineProperty(d,'_charScore',{value:trackCharacter(trackProfile(kind.type),d.steps).score,configurable:true,enumerable:false});return d._charScore;}
     function cachedCharacterScore(kind,d,m){if(!d.library)return characterScore(trackProfile(kind.type),m,d.steps);if(d._fullCharScore===undefined)Object.defineProperty(d,'_fullCharScore',{value:characterScore(trackProfile(kind.type),m,d.steps),configurable:true,enumerable:false});return d._fullCharScore;}
     function libraryPending(kind){return libraryJobs.some(function(j){return j.key===libraryCacheKey(kind);});}
     function schedulePlanning(fn){planningContinuation={fn:fn,epoch:state.epoch,generation:state.generation};state.busy=true;}
     function cancelPlanning(){if(planningContinuation){planningContinuation=null;state.busy=false;tileCache=null;activeDesign=null;}}
-    var PLAN_PENDING={};
+    var PLAN_PENDING={}, WORK_YIELD={}, planningWork=null, perf={slices:0,peak:0,last:0,over:0,phase:'idle'};
+    function workCell(k){if(!planningWork)return {};var m=planningWork.memo;k=(planningWork.prefix||"")+k;if(!m[k]){workCheck();m[k]={};}return m[k];}
+    function workCheck(){
+        // Replaying the prefix of a resumed search can already cost 4 ms on a
+        // phone. Guarantee ONE new unit per slice instead of yielding forever
+        // at the exact same checkpoint. Remaining work stays time-bounded.
+        if(planningWork){if(planningWork.units>=32||planningWork.units>0&&Date.now()-planningWork.started>=4)throw WORK_YIELD;planningWork.units++;}
+    }
+    function workOnce(k,fn){if(!planningWork)return fn();var v=workCell(k);if(!v.done){v.value=fn();v.done=true;}return v.value;}
+    function startWork(){return {memo:Object.create(null),units:0,started:0};}
+    function resumeWork(w,phase,fn){var before=Date.now();w.started=before;w.units=0;w.terrainTick=null;planningWork=w;try{return {done:true,value:fn()};}catch(e){if(e!==WORK_YIELD)throw e;return {done:false};}finally{planningWork=null;perf.slices++;perf.last=Date.now()-before;perf.peak=Math.max(perf.peak,perf.last);if(perf.last>8)perf.over++;perf.phase=phase;}}
+    function tileListKey(a){return a.map(key).join(';');}
+
     function cacheDesign(entry,d){if(d&&!entry.items.some(function(x){return x.signature===d.signature;})){entry.items.push(d);if(entry.items.length>8)entry.items.shift();}}
-    function pumpDesign(){if(!designJob)return;var q=designJob;if(q.generation!==state.generation||q.profile!==state.profile){designJob=null;return;}if(q.job.advance(12,5)){cacheDesign(q.entry,q.job.result());q.entry.round=state.cycles;designJob=null;return;}var progress=q.job.progress();if(progress===q.progress){q.stalled=(q.stalled||0)+1;}else{q.progress=progress;q.stalled=0;}if(q.stalled>=400){q.entry.round=state.cycles;designJob=null;log('Design watchdog: no progress in 400 slices; next seed will be tried');}}
+    function pumpDesign(){if(!designJob)return;var q=designJob;if(q.generation!==state.generation||q.profile!==state.profile){designJob=null;return;}if(q.job.advance(4,3)){cacheDesign(q.entry,q.job.result());q.entry.round=state.cycles;designJob=null;return;}var progress=q.job.progress();if(progress===q.progress){q.stalled=(q.stalled||0)+1;}else{q.progress=progress;q.stalled=0;}if(q.stalled>=400){q.entry.round=state.cycles;designJob=null;log('Design watchdog: no progress in 400 slices; next seed will be tried');}}
     function freeDesigns(kind){if(!kind.advanced||typeof context.getTrackSegment!=='function')return [];
         var k=kind.type+':'+state.profile,entry=freeDesignCache[k]||(freeDesignCache[k]={next:0,round:-1000,items:[]});
         var limit=state.profile===2?4:2;
@@ -777,43 +1407,47 @@
     var geometry={};
     function variants(piece,d){var k=piece+':'+d+(piece===1001&&activeDesign?':'+activeDesign.signature:'');if(geometry[k])return geometry[k];var out=[],base=shape(piece);
         for(var rot=0;rot<4;rot++){
-            var f=base.map(function(t){var r=rotate(t,rot);r.ds=t.ds.map(function(v){return (v+rot)%4;});return r;});
+            var f=base.map(function(t){var r=rotate(t,rot);r.ds=t.ds.map(function(v){return (v+rot)%4;});r.z=t.z||0;return r;});
             for(var i=0;i<f.length;i++)if(f[i].ds.indexOf(rev(d))>=0){var a=f[i],ports=[];
                 f.forEach(function(b){b.ds.forEach(function(outward){if(b!==a||outward!==rev(d))ports.push({x:b.x-a.x,y:b.y-a.y,inward:rev(outward)});});});
                 ports.sort(function(a,b){function rank(v){return v.inward===d&&Math.abs(v.x)+Math.abs(v.y)===2?0:v.inward===d&&Math.abs(v.x)+Math.abs(v.y)>2?1:v.inward!==d?2:3;}return rank(a)-rank(b);});
-                out.push({dir:rot,origin:{x:-a.x,y:-a.y},foot:f.map(function(b){return {x:b.x-a.x,y:b.y-a.y,z:base[f.indexOf(b)].z||0};}),ports:ports});
+                out.push({dir:rot,origin:{x:-a.x,y:-a.y},foot:f.map(function(b){return {x:b.x-a.x,y:b.y-a.y,z:b.z};}),ports:ports});
             }
-        }geometry[k]=out;return out;
+        }if(piece===1001&&Object.keys(geometry).length>96){Object.keys(geometry).filter(function(a){return a.indexOf("1001:")===0;}).slice(0,32).forEach(function(a){delete geometry[a];});}geometry[k]=out;return out;
     }
     function translated(a,b){return {x:a.x+b.x,y:a.y+b.y};}
     // Route backwards from the required exit pad to a normal path; only commit an induced, one-tile-wide route.
     function exitRoute(goal,z,a,planned,queue,forbidden,maxLen,root){
-        if(maxLen<1||!empty(goal,z)||contains(forbidden,goal)||contains(planned,goal)||queue.some(function(q){return dist(goal,q)<=1;}))return null;
-        var todo=[[goal]],seen={},head=0;seen[key(goal)]=true;
-        while(head<todo.length&&head<120){var chain=todo[head++],cur=chain[chain.length-1],adj=[];
+        var w=workCell("exit:"+key(goal)+":"+z+":"+key(root)+":"+maxLen+":"+tileListKey(planned)+":"+tileListKey(queue)+":"+tileListKey(forbidden)+":"+a.flags+":"+a.object+":"+a.railings);if(w.done)return w.value;
+        function done(v){w.done=true;w.value=v;return v;}
+        if(!w.todo&&(maxLen<1||!empty(goal,z)||contains(forbidden,goal)||contains(planned,goal)||queue.some(function(q){return dist(goal,q)<=1;})))return done(null);
+        if(!w.todo){w.todo=[[goal]];w.seen={};w.head=0;w.seen[key(goal)]=true;}var todo=w.todo,seen=w.seen;
+        while(w.head<todo.length&&w.head<120){workCheck();var chain=todo[w.head],cur=chain[chain.length-1],adj=[];
             for(var d=0;d<4;d++){var n=add(cur,d);if(normal(n,z)||contains(planned,n))adj.push(n);}
             if(adj.length){
-                if(adj.length!==1)continue;
+                if(adj.length!==1){w.head++;continue;}
                 // Reuse only the root's actual component or a trunk laid in this project.
-                if(!contains(planned,adj[0])&&!same(adj[0],root)&&!connected(root,adj[0],z))continue;
+                if(!contains(planned,adj[0])&&!same(adj[0],root)&&!connected(root,adj[0],z)){w.head++;continue;}
                 var prev=adj[0],used=planned.concat(queue),steps=[],ok=true;
                 for(var i=chain.length-1;i>=0;i--){var p=chain[i];if(!safePath(p,z,prev,used)){ok=false;break;}steps.push({p:p,prev:prev,d:direction(prev,p),m:a});used.push(p);prev=p;}
-                if(ok)return steps;continue;
+                if(ok)return done(steps);w.head++;continue;
             }
-            if(chain.length>=maxLen)continue;
+            if(chain.length>=maxLen){w.head++;continue;}
             for(var d=0;d<4;d++){var n=add(cur,d),k=key(n);if(seen[k]||!empty(n,z)||contains(forbidden,n)||contains(planned,n)||queue.some(function(q){return dist(n,q)<=1;}))continue;
                 // Avoid accidental connection to a different ride's access or to extra paths.
                 if(DIRS.some(function(_,j){var t=add(n,j);return elements(t.x,t.y).some(function(e){return e.type==='entrance'&&Math.abs(e.baseZ-z)<16;});}))continue;
-                seen[k]=true;todo.push(chain.concat([n]));}
-        }return null;
+                seen[k]=true;todo.push(chain.concat([n]));}w.head++;
+        }return done(null);
     }
     var connectionCache={};
-    function connected(a,b,z){if(same(a,b))return true;var k=key(a)+'>'+key(b)+':'+z;if(connectionCache[k]!==undefined)return connectionCache[k];
-        var start=pathElement(a,z),todo=start?[{p:a,e:start}]:[],seen={},head=0;seen[key(a)+':'+z]=true;
-        while(head<todo.length&&head<4096){var n=todo[head++];for(var d=0;d<4;d++){var q=add(n.p,d),h=edgeHeight(n.e,d);if(h===null||!(n.e.edges&(1<<d)))continue;
+    function connected(a,b,z){if(same(a,b))return true;var k=key(a)+':'+z,goal=key(b)+':'+z;
+        var w=connectionCache[k];if(!w){var start=pathElement(a,z);w=connectionCache[k]={todo:start?[{p:a,e:pathSnapshot(start)}]:[],seen:{},head:0};w.seen[k]=true;}
+        if(w.seen[goal])return true;
+        while(w.head<w.todo.length&&w.head<4096){workCheck();var n=w.todo[w.head++];for(var d=0;d<4;d++){var q=add(n.p,d),h=edgeHeight(n.e,d);if(h===null||!(n.e.edges&(1<<d)))continue;
             var paths=elements(q.x,q.y).filter(function(e){return e.type==='footpath'&&!e.isQueue&&!e.isGhost&&(e.edges&(1<<rev(d)))&&edgeHeight(e,rev(d))===h;});
-            for(var i=0;i<paths.length;i++){var e=paths[i],id=key(q)+':'+e.baseZ;if(seen[id])continue;if(same(q,b)&&e.baseZ===z){connectionCache[k]=true;return true;}seen[id]=true;todo.push({p:q,e:e});}
-        }}connectionCache[k]=false;return false;}
+            for(var i=0;i<paths.length;i++){var e=paths[i],id=key(q)+':'+e.baseZ;if(w.seen[id])continue;w.seen[id]=true;w.todo.push({p:q,e:pathSnapshot(e)});}
+        }if(w.seen[goal])return true;}return false;}
+    function pathSnapshot(e){return {baseZ:e.baseZ,slopeDirection:e.slopeDirection,edges:e.edges,isQueue:e.isQueue,isGhost:e.isGhost};}
     // Plan an independent connected entrance/exit pair for every additional station.
     // The existing one-height path planner may not bridge elevated stations: leave
     // such a design unbuilt rather than open an inaccessible transport ride.
@@ -834,7 +1468,7 @@
                 var normal2=normalTiles.concat(exSteps.map(function(t){return t.p;}));
                 var qSteps=exitRoute(e.pad,z,qm,normal2,queues,forbidden.concat([e.p,x.p]),Math.min(14,remaining-exSteps.length),root);
                 if(!qSteps||!qSteps.length)continue;
-                qSteps.forEach(function(t){t.queue=true;});
+                qSteps=qSteps.map(function(t){return Object.assign({},t,{queue:true});});
                 added={station:g,en:e.p,ex:x.p,entranceDir:e.inward,exitDir:x.inward,queue:e.pad,exit:x.pad};
                 paths=paths.concat(exSteps,qSteps);normalTiles=normal2;queues=queues.concat(qSteps.map(function(t){return t.p;}));forbidden=forbidden.concat([e.p,x.p]);
             }
@@ -849,24 +1483,27 @@
         return [];
     }
     function sitesLength(kind,anchor,d,a,profile,root,trunk,qlen){
-        var z=a.z, jobs=[], planned=trunk.map(function(t){return t.p;}), cap=profile.cap;
-        if(!kind.flat){var p=add(anchor,d);if(freeGround(p.x,p.y,z))jobs.push({origin:p,dir:rev(d),paths:trunk.slice(),preCount:trunk.length,footprint:[p],anchor:root,face:anchor,faceDir:d});return jobs;}
-        var qm=materials(a);if(!qm||trunk.length+qlen+1>cap)return jobs;
+        var z=a.z, scope='site:'+kind.piece+':'+(activeDesign?activeDesign.signature:'')+':'+key(anchor)+':'+d+':'+z+':'+key(root)+':'+qlen+':'+tileListKey(trunk.map(function(t){return t.p;})), w=workCell(scope), jobs=w.jobs||(w.jobs=[]), planned=trunk.map(function(t){return t.p;}), cap=profile.cap;
+        if(w.done)return w.value;
+        function done(){w.done=true;return w.value=jobs;}
+        if(!kind.flat){var p=add(anchor,d);if(shopFootFree(p,z))jobs.push({origin:p,dir:rev(d),paths:trunk.slice(),preCount:trunk.length,footprint:[p],anchor:root,face:anchor,faceDir:d});return done();}
+        var qm=materials(a);if(!qm||trunk.length+qlen+1>cap)return done();
         var qsteps=[],qtiles=[],prev=anchor;
-        for(var qi=1;qi<=qlen;qi++){var qp=add(anchor,d,qi);if(!safePath(qp,z,prev,planned.concat(qtiles)))return jobs;qsteps.push({p:qp,prev:prev,d:d,m:qm,queue:true});qtiles.push(qp);prev=qp;}
+        for(var qi=1;qi<=qlen;qi++){var qp=add(anchor,d,qi);if(!safePath(qp,z,prev,planned.concat(qtiles)))return done();qsteps.push({p:qp,prev:prev,d:d,m:qm,queue:true});qtiles.push(qp);prev=qp;}
         var queue=prev,en=add(anchor,d,qlen+1),track=add(anchor,d,qlen+2);
-        if(!empty(en,z))return jobs;
+        if(!empty(en,z))return done();
         var vv=variants(kind.piece,d);
-        for(var i=0;i<vv.length;i++){
-            var v=vv[i],fullFoot=v.foot.map(function(f){var p=translated(track,f);p.z=f.z||0;return p;}),footprint=kind.tracked?fullFoot.filter(function(p){return p.z<64&&p.z+48>0;}):fullFoot;
+        for(var i=w.i||0;i<vv.length;i++){w.i=i;var vw=workCell(scope+":v:"+i);
+            var v=vv[i],fullFoot=vw.fullFoot||(vw.fullFoot=v.foot.map(function(f){var p=translated(track,f);p.z=f.z||0;return p;})),footprint=kind.tracked?fullFoot.filter(function(p){return p.z<64&&p.z+48>0;}):fullFoot;
             if(kind.tracked&&activeDesign&&activeDesign.nativeImport){
                 if(!v.nativeMask){var mask={};activeDesign.steps.forEach(function(t){t.parts.forEach(function(f){if(f.z<64&&f.z+96>0){var p=translated(v.origin,rotate(f,v.dir));mask[key(p)]=p;}});});v.nativeMask=Object.keys(mask).map(function(k){return mask[k];});}
                 footprint=v.nativeMask.map(function(p){return translated(track,p);});
             }
-            if(accessReplan){if(!same(translated(track,v.origin),accessReplan.origin)||v.dir!==accessReplan.dir||!ownTrack(track,z,accessReplan.id))continue;}
-            else if(kind.tracked?(!stationSpace(track,z)||!designFits(activeDesign,translated(track,v.origin),v.dir,z)):!footprint.every(function(p){return rideFootFree(p,z);}))continue;
-            if(!footprint.every(function(p){return !contains(planned,p)&&!contains(qtiles,p)&&!same(p,en);}))continue;
-            for(var j=0;j<v.ports.length;j++){
+            if(!vw.checked){
+            if(accessReplan){if(!same(translated(track,v.origin),accessReplan.origin)||v.dir!==accessReplan.dir||!ownTrack(track,z,accessReplan.id)){w.i=i+1;continue;}}
+            else if(kind.tracked?(!stationSpace(track,z)||!designFits(activeDesign,translated(track,v.origin),v.dir,z)):!footprint.every(function(p){return rideFootFree(p,z);})){w.i=i+1;continue;}
+            if(!footprint.every(function(p){return !contains(planned,p)&&!contains(qtiles,p)&&!same(p,en); })){w.i=i+1;continue;}vw.checked=true;}
+            for(var j=vw.j||0;j<v.ports.length;j++){vw.j=j;workCell(scope+":v:"+i+":port:"+j);
                 var port=v.ports[j], t=translated(track,port),ex=add(t,rev(port.inward)),exit=add(ex,rev(port.inward));
                 // Adjacent same-side access ports (e.g. inverter ship) need a normal exit pad
                 // and a queue next to it. Make the exit pad the sole normal connection of the queue.
@@ -874,14 +1511,14 @@
                 if(qlen===1&&port.inward===d&&dist(queue,exit)===1&&dist(en,ex)===1&&empty(ex,z)&&!contains(footprint,ex)&&!contains(footprint,exit)&&!contains(planned,ex)&&safePath(exit,z,queue,planned.concat([queue]))){
                     var job=attachExtraStations({origin:translated(track,v.origin),dir:v.dir,paths:trunk.concat([{p:queue,prev:anchor,d:d,m:a},{p:exit,prev:queue,d:direction(queue,exit),m:qm,queue:true}]),preCount:trunk.length,footprint:footprint,anchor:root,en:ex,ex:en,entranceDir:d,exitDir:d,queue:exit,exit:queue,faceDir:d},kind.tracked?activeDesign:null,z,a,profile,root);if(job){jobs.push(job);break;}
                 }
-                if(same(ex,en)||same(ex,queue)||same(exit,en)||contains(planned,ex)||contains(qtiles,ex)||contains(footprint,ex)||contains(footprint,exit)||!empty(ex,z)||dist(queue,ex)===1||dist(exit,en)===1)continue;
+                if(same(ex,en)||same(ex,queue)||same(exit,en)||contains(planned,ex)||contains(qtiles,ex)||contains(footprint,ex)||contains(footprint,exit)||!empty(ex,z)||dist(queue,ex)===1||dist(exit,en)===1){vw.j=j+1;continue;}
                 var exitSteps=exitRoute(exit,z,a,planned,qtiles,footprint.concat([en,ex]),Math.min(10,cap-trunk.length-qlen),root);
-                if(!exitSteps)continue;
-                var job=attachExtraStations({origin:translated(track,v.origin),dir:v.dir,paths:trunk.concat(qsteps,exitSteps),preCount:trunk.length,footprint:footprint,anchor:root,en:en,ex:ex,entranceDir:d,exitDir:port.inward,queue:queue,exit:exit,faceDir:d},kind.tracked?activeDesign:null,z,a,profile,root);if(job){jobs.push(job);break;}
+                if(!exitSteps){vw.j=j+1;continue;}
+                var job=attachExtraStations({origin:translated(track,v.origin),dir:v.dir,paths:trunk.concat(qsteps,exitSteps),preCount:trunk.length,footprint:footprint,anchor:root,en:en,ex:ex,entranceDir:d,exitDir:port.inward,queue:queue,exit:exit,faceDir:d},kind.tracked?activeDesign:null,z,a,profile,root);if(job){jobs.push(job);break;}vw.j=j+1;
             }
             // Bound work on mobile; retain a few different rotations/footprints.
-            if(jobs.length>=3)break;
-        }return jobs;
+            w.i=i+1;if(jobs.length>=3)break;
+        }return done();
     }
     function siteTasks(root,a,profile,expand,compact){var tasks=[],d,i;
         for(d=0;d<4;d++)tasks.push({anchor:root,d:d,trunk:[]});
@@ -908,20 +1545,20 @@
     // Keep at least one open single-width corridor after construction, rather than enclosing the main path.
     function futureFrontier(site,z){
         if(site.frontier!==undefined)return site.frontier;
-        var paths=site.paths.map(function(s){return s.p;}), forbidden=site.footprint.concat(site.en?[site.en,site.ex]:[]), roots=[site.anchor];
-        site.paths.forEach(function(s){if(!s.queue)roots.push(s.p);});
+        var paths=site.paths.map(function(s){return s.p;}), forbidden=site.footprint.concat(site.en?[site.en,site.ex]:[]), w=workCell("frontier:"+key(site.origin)+":"+site.dir+":"+z+":"+tileListKey(paths)), roots=w.roots;
+        if(!roots){roots=w.roots=[site.anchor];site.paths.forEach(function(s){if(!s.queue)roots.push(s.p);});}
         // Existing connected path near the project can also provide a future branch.
-        for(var x=site.anchor.x-3;x<=site.anchor.x+3;x++)for(var y=site.anchor.y-3;y<=site.anchor.y+3;y++){
-            var p={x:x,y:y};if(!contains(roots,p)&&normal(p,z)&&connected(site.anchor,p,z))roots.push(p);
+        for(var q=w.q||0;q<49;q++){w.q=q;workCheck();var x=site.anchor.x-3+Math.floor(q/7),y=site.anchor.y-3+q%7;
+            var p={x:x,y:y};if(!contains(roots,p)&&normal(p,z)&&connected(site.anchor,p,z))roots.push(p);w.q=q+1;
         }
-        var best=0;
-        for(var i=0;i<roots.length;i++)for(var d=0;d<4;d++){
+        var best=w.best||0;
+        for(var index=w.index||0;index<roots.length*4;index++){w.index=index;workCheck();var i=Math.floor(index/4),d=index%4;
             var prev=roots[i],planned=paths.slice(),n=0;
             for(var k=1;k<=4;k++){
                 var p=add(roots[i],d,k);
                 if(contains(forbidden,p)||contains(planned,p)||(site.en&&(dist(p,site.en)===1||dist(p,site.ex)===1))||!safePath(p,z,prev,planned))break;
                 planned.push(p);prev=p;n++;
-            }if(n>best)best=n;if(best===4){site.frontier=best;return best;}
+            }if(n>best)best=n;w.best=best;w.index=index+1;if(best===4){site.frontier=best;return best;}
         }site.frontier=best;return best;
     }
     // Park Expansion Engine. Search states use tile XY, edge height (world Z), and slope direction.
@@ -929,40 +1566,408 @@
     var LAND_SLOPE_DIR={3:2,6:3,9:1,12:0};
     function edgeHeight(e,d){if(!e||e.isQueue||e.isGhost)return null;var sd=e.slopeDirection;
         if(sd===null)return e.baseZ;if(sd===d)return e.baseZ+16;if(sd===rev(d))return e.baseZ;return null;}
-    function expansionPath(p,z,sd,prev,planned){
-        if(!inside(p.x,p.y)||z<16||z>512||z%8)return false;
-        var es=elements(p.x,p.y),g=surface(es);if(!g||!g.hasOwnership||g.parkFences||!airFree(es,z,sd===null?32:48))return false;
-        var water=g.waterHeight||0, high=g.baseZ+(g.slope===0?0:(g.slope&16)?32:16);
-        if(water>0&&z<=water)return false;
-        if(z-g.baseZ>256)return false;
-        if(z<high&&!(z===g.baseZ&&LAND_SLOPE_DIR[g.slope]===sd)){
-            if(water>0||sd===null&&z+32>g.baseZ)return false;
-            // Sloped tunnel transitions are subject to native path query, just like bridges.
+    function parkGateAt(p){
+        var es=elements(p.x,p.y);
+        for(var i=0;i<es.length;i++){
+            var e=es[i];
+            if(e.type!=='entrance'||e.isGhost||e.sequence!==0||!Number.isInteger(e.direction)||e.direction<0||e.direction>3||!Number.isFinite(e.baseZ))continue;
+            var legacy=Number.isInteger(e.footpathObject)&&e.footpathObject>=0&&e.footpathObject<65535,modern=Number.isInteger(e.footpathSurfaceObject)&&e.footpathSurfaceObject>=0&&e.footpathSurfaceObject<65535;
+            if(!legacy&&!modern)continue;
+            var d=e.direction;
+            // Native park entrance centre and two side pieces, in the engine's exact orientation.
+            function side(delta,seq){var q=add(p,(d+delta+4)%4);return elements(q.x,q.y).some(function(t){return t.type==='entrance'&&!t.isGhost&&t.sequence===seq&&t.direction===d&&t.baseZ===e.baseZ&&t.object===e.object&&t.footpathObject===e.footpathObject&&t.footpathSurfaceObject===e.footpathSurfaceObject;});}
+            if(!side(-1,1)||!side(1,2))continue;
+            return {p:{x:p.x,y:p.y},d:d,z:e.baseZ,object:e.object,path:e.footpathObject,surface:e.footpathSurfaceObject};
+        }return null;
+    }
+    function sameGate(g){var live=parkGateAt(g.p);return !!(live&&live.d===g.d&&live.z===g.z&&live.object===g.object&&live.path===g.path&&live.surface===g.surface);}
+    function seedMaterials(g){
+        if(Number.isInteger(g.path)&&g.path>=0&&g.path<65535){
+            if(objects('footpath').some(function(o){return o&&o.index===g.path;}))return {object:g.path,railings:0,flags:2};
         }
+        var normal=objects('footpath_surface').filter(function(o){return o&&Number.isInteger(o.index)&&o.index>=0&&o.index<65535&&!(o.flags&8)&&!(o.flags&4);});
+        var rails=objects('footpath_railings').filter(function(o){return o&&Number.isInteger(o.index)&&o.index>=0&&o.index<65535;});
+        if(!normal.length||!rails.length)return null;
+        var preferred=normal.filter(function(o){return o.index===g.surface;})[0]||normal[0];
+        return {object:preferred.index,railings:rails[0].index,flags:0};
+    }
+    function seedEntrancePlan(g,budget){
+        if(!g||!autoBuild()||!sameGate(g))return null;
+        var first=add(g.p,g.d),firstEs=elements(first.x,first.y),ground=surface(firstEs);
+        // Never replace an existing path, even if it is sloped, a queue or unowned.
+        if(!ground||!ground.hasOwnership||firstEs.some(function(e){return e.type==='footpath'&&Math.abs(e.baseZ-g.z)<32;}))return null;
+        var mat=seedMaterials(g);if(!mat){state.trace.unshift('Entrance access: no compatible loaded path surface / railings');return null;}
+        var id='gate:'+key(g.p)+':'+g.z;if(state.expansionBlocked[id]>state.cycles)return null;
+        // A small bounded path search from the inward side of the actual gate.
+        // Prefer natural ground and a useful flat landing; stop after a short foundation.
+        var max=[3,4,5][state.profile],todo=[{p:g.p,d:g.d,endZ:g.z,sd:null,route:[]}],head=0,best=null,seen={},straight=[];
+        for(var si=1;si<=3;si++){var q=add(g.p,g.d,si),prev=si===1?g.p:add(g.p,g.d,si-1);
+            if(!expansionPath(q,g.z,null,prev,straight.map(function(t){return t.p;}),si===1?g:null))break;
+            straight.push({p:q,prev:prev,d:g.d,z:g.z,sd:null,inZ:g.z,endZ:g.z});
+        }
+        if(straight.length===3&&DIRS.some(function(_,d){var q=add(straight[2].p,d);return !contains(straight.map(function(t){return t.p;}),q)&&districtSpace(q,g.z);}))best={route:straight,score:99};
+        while(!best||best.score<99){if(head>=todo.length||head>=40)break;var n=todo[head++];
+            if(n.route.length&&n.sd===null){
+                var room=0;DIRS.forEach(function(_,d){var q=add(n.p,d);if(!same(q,g.p)&&!contains(n.route.map(function(t){return t.p;}),q)&&districtSpace(q,n.endZ))room++;});
+                var score=Math.min(n.route.length,3)*10+room*3-n.route.filter(function(t){return t.sd!==null;}).length*5-Math.max(0,n.route.length-3)*2;
+                if(room&&(!best||score>best.score))best={route:n.route,score:score};
+                if(n.route.length>=3&&room>=2){best={route:n.route,score:99};break;}
+            }
+            if(n.route.length>=max)continue;
+            for(var d=0;d<4;d++){
+                if(!n.route.length&&d!==g.d||n.route.length&&(d===rev(n.d)||n.sd!==null&&d!==n.d))continue;
+                var q=add(n.p,d),planned=n.route.map(function(t){return t.p;});
+                if(same(q,g.p)||contains(planned,q))continue;
+                for(var ci=0;ci<3;ci++){var c=[0,1,-1][ci],z=n.endZ+(c<0?-16:0),sd=c===0?null:c>0?d:rev(d),endZ=n.endZ+c*16,k=key(q)+':'+endZ+':'+d+':'+sd;
+                    if(seen[k]||!expansionPath(q,z,sd,n.p,planned,n.route.length?null:g))continue;
+                    seen[k]=true;todo.push({p:q,d:d,endZ:endZ,sd:sd,route:n.route.concat([{p:q,prev:n.p,d:d,z:z,sd:sd,inZ:n.endZ,endZ:endZ}])});
+                }
+            }
+        }
+        if(!best){state.trace.unshift('Entrance access: no safe owned route from '+key(g.p));return null;}
+        var cap=isFinite(budget)?Math.min(budget,Math.max(0,park.cash-financeReserve(analyse())),4000):Infinity;
+        if(cap<best.route.length*120)return null;
+        state.trace.unshift('Foundation: verified park entrance '+key(g.p)+' | '+best.route.length+' useful inward path tiles');
+        return {expansion:true,seedGate:g,route:best.route,materials:mat,key:id,budget:cap,score:285,label:'Build entrance access path ('+best.route.length+' tiles)'};
+    }
+    function activeArea(){
+        var a=state.areaPlan;return a&&a.p&&Number.isFinite(a.until)&&gameMonth()<a.until&&!!normal(a.p,a.z)&&Array.isArray(a.route)&&a.route.length&&a.route.every(expansionLink)?a:null;
+    }
+    function strategicArea(available,candidates,budget){
+        // Only after repeated failed searches in a functioning park, with a pending
+        // real construction need and no already reserved district. Cash-only.
+        var a=state.areaPlan||{};
+        if(!autoBuild()||!map.rides.some(function(r){return r.classification==='ride'&&r.status==='open';})||state.noSiteRounds<[8,6,4][state.profile]||state.spaceMisses<[4,3,2][state.profile]||activeArea())return null;
+        var affordable=available.filter(function(it){return growthEligible(it,budget);});
+        if(!affordable.length)return null;
+        var cheapest=affordable.reduce(function(m,it){return Math.min(m,estimate(it.kind,it.design));},Infinity),minRoom=growthRoomMinimum(affordable);
+        var shortlist=candidates.filter(function(c){var last=c.route[c.route.length-1];return c.route.length>=4&&c.route.length<=[12,20,28][state.profile]&&dist(c.root,last.p)>=4&&last.sd===null&&c.room>=Math.max(12,minRoom);}).slice(0,12);
+        for(var i=0;i<shortlist.length;i++){
+            var c=shortlist[i],last=c.route[c.route.length-1];
+            if(!districtSpace(last.p,last.z))continue;
+            // Measure actual open, flat, dry owned ground, excluding planned corridor tiles
+            // and existing nearby paths. A single remote but obstructed tile isn't a district.
+            var survey=workCell('district-survey:'+c.key),planned=c.route.map(function(t){return t.p;});
+            if(survey.at===undefined){survey.at=0;survey.room=0;survey.nearPath=false;}
+            while(survey.at<81){workCheck();var dx=Math.floor(survey.at/9)-4,dy=survey.at%9-4,q={x:last.p.x+dx,y:last.p.y+dy};
+                if(Math.abs(dx)+Math.abs(dy)<=3&&hasAnyPath(q,last.z))survey.nearPath=true;
+                if(!contains(planned,q)&&districtSpace(q,last.z))survey.room++;survey.at++;
+            }
+            var room=survey.room;if(room<minRoom)continue;
+            var contiguous=workCell('district-connected:'+c.key);
+            if(!contiguous.todo){contiguous.todo=[last.p];contiguous.seen={};contiguous.seen[key(last.p)]=true;contiguous.head=0;contiguous.room=0;}
+            while(contiguous.head<contiguous.todo.length){workCheck();var u=contiguous.todo[contiguous.head++];if(!same(u,last.p))contiguous.room++;
+                for(var d=0;d<4;d++){var v=add(u,d),vk=key(v);if(Math.abs(v.x-last.p.x)>4||Math.abs(v.y-last.p.y)>4||contiguous.seen[vk]||contains(planned,v)||!districtSpace(v,last.z))continue;contiguous.seen[vk]=true;contiguous.todo.push(v);}
+            }
+            room=contiguous.room;if(room<minRoom)continue;
+            var cap=isFinite(budget)?Math.min(budget-cheapest*1.15,budget*[.08,.12,.18][state.profile],Math.max(0,park.cash-financeReserve(analyse()))):Infinity;
+            if(cap<c.route.length*500+c.route.reduce(function(n,t){return n+(t.trees?t.trees.length*500:0)+(t.terrain?800:0);},0))continue;
+            state.trace.unshift('Strategic district: '+room+' clear owned tiles near '+key(last.p)+' | '+c.route.length+' connected path tiles; actual layout selected later');
+            return {expansion:true,strategic:true,areaRoom:room,route:c.route,materials:c.m,key:c.key,budget:cap,score:95,label:'Open '+districtHeight(last.p,last.z)+' expansion district ('+key(last.p)+')'};
+        }return null;
+    }
+    // Native footpath clearance includes the four terrain corners.
+    // A fully underground piece is legal; a piece intersecting the surface
+    // must fit its low/high quarters. Match the native v0.5.8 rule.
+    var PORTAL_SLOPES=[12,9,3,6];
+    function pathSurfaceFits(g,z,sd){
+        if(!g||!Number.isFinite(g.baseZ)||!Number.isInteger(g.slope))return false;
+        var height=sd===null?32:48;if(g.baseZ>=z+height)return true;
+        var bits=g.slope&15,raised=sd===null?0:PORTAL_SLOPES[sd],missing=15^bits;
+        var diagonal=g.slope&16&&[1,2,4,8].indexOf(missing)>=0?((missing<<2)|(missing>>2))&15:0;
+        for(var i=0;i<4;i++){var b=1<<i,h=g.baseZ+(bits&b?16:0)+(diagonal&b?16:0);
+            if(h>z+32||(!(raised&b)&&h>z))return false;}
+        return true;
+    }
+    function portalOccupied(p){
+        var w=planningWork;
+        if(w&&w.portalOccupancy){return w.portalOccupancy.unknown||!!w.portalOccupancy.tiles[key(p)];}
+        var occ={unknown:false,tiles:{}};
+        ['guest','staff'].forEach(function(type){map.getAllEntities(type).forEach(function(e){if(!Number.isFinite(e.x)||!Number.isFinite(e.y)){occ.unknown=true;return;}occ.tiles[key({x:Math.floor(e.x/32),y:Math.floor(e.y/32)})]=true;});});
+        if(w)w.portalOccupancy=occ;
+        return occ.unknown||!!occ.tiles[key(p)];
+    }
+    function portalLandSafe(p){
+        if(!state.terrainWork||state.profile===0||park.getFlag('forbidLandscapeChanges')||!inside(p.x,p.y))return false;
+        var es=elements(p.x,p.y),g=surface(es);
+        // Native landsetheight changes only this tile and can remove scenery.
+        // Never allow any existing element (including elevated track) on it.
+        return !!(g&&g.hasOwnership&&!g.parkFences&&!g.waterHeight&&es.length===1&&!portalOccupied(p));
+    }
+    function portalTerrainPlan(p,z,sd,es){
+        var g=surface(es);if(!g||sd===null||pathSurfaceFits(g,z,sd)||!portalLandSafe(p)||z<16||z>480||z%8)return null;
+        var slope=PORTAL_SLOPES[sd];if(slope===undefined||Math.abs(g.baseZ-z)>32||Math.abs(terrainTop(g)-(z+16))>32)return null;
+        if(!pathSurfaceFits({baseZ:z,slope:slope},z,sd))return null;
+        return {p:{x:p.x,y:p.y},oldZ:g.baseZ,oldSlope:g.slope,z:z,slope:slope};
+    }
+    function samePortal(a,b){return !!(a&&b&&same(a.p,b.p)&&a.z===b.z&&a.slope===b.slope&&a.oldZ===b.oldZ&&a.oldSlope===b.oldSlope);}
+    function portalLandMatches(p,z,slope){var g=surface(elements(p.x,p.y));return !!(g&&g.baseZ===z&&g.slope===slope);}
+    function portalLandArgs(p,z,slope){return {x:p.x*32,y:p.y*32,height:z/8,style:slope};}
+
+    function expansionPath(p,z,sd,prev,planned,gate,allowPortal,treeSteps){
+        if(!inside(p.x,p.y)||z<16||z>512||z%8||growthSegmentBlocked(p,z,sd))return false;
+        var es=elements(p.x,p.y),g=surface(es),height=sd===null?32:48;
+        if(!g||(!g.hasOwnership&&!rightsTrackVolume(g,z))||!airFree(treeSteps&&treeSteps.length?es.filter(function(e){return !treeSteps.some(function(a){return matchesTreeStep(e,a);});}):es,z,height))return false;
+        var water=g.waterHeight||0;
+        if(water>0&&z<=water)return false;
+        if(z-g.baseZ>256||park.getFlag('forbidHighConstruction')&&z+height-g.baseZ>144)return false;
+        if(!pathSurfaceFits(g,z,sd)&&!(allowPortal&&portalTerrainPlan(p,z,sd,es)))return false;
         function occupied(t){return elements(t.x,t.y).some(function(e){return e.type==='footpath'&&Math.abs(e.baseZ-z)<16;})||contains(planned,t);}
-        var extra=0;for(var d=0;d<4;d++){var q=add(p,d);if(!same(q,prev)&&occupied(q)){if(contains(planned,q)||elements(q.x,q.y).some(function(e){return e.type==='footpath'&&e.isQueue&&Math.abs(e.baseZ-z)<16;}))return false;if(++extra>1)return false;}
-            if(elements(q.x,q.y).some(function(e){return e.type==='entrance'&&Math.abs(e.baseZ-z)<16;}))return false;}
+        var extra=0;for(var d=0;d<4;d++){var q=add(p,d),eh=sd===null?z:sd===d?z+16:sd===rev(d)?z:null;
+            if(!same(q,prev)&&contains(planned,q))return false;
+            if(eh===null)continue;var ns=elements(q.x,q.y);
+            var adjoining=ns.filter(function(e){return e.type==='footpath'&&!e.isGhost&&(e.slopeDirection===null?e.baseZ:e.slopeDirection===rev(d)?e.baseZ+16:e.slopeDirection===d?e.baseZ:null)===eh;});
+            if(!same(q,prev)&&adjoining.length){if(adjoining.some(function(e){return e.isQueue;}))return false;if(++extra>1)return false;}
+            if(ns.some(function(e){return e.type==='entrance'&&!e.isGhost&&e.baseZ===eh;})&&!(gate&&same(q,gate.p)&&same(prev,gate.p)&&sameGate(gate)))return false;}
         for(var dx=-1;dx<=0;dx++)for(var dy=-1;dy<=0;dy++){var ok=true;for(var i=0;i<2;i++)for(var j=0;j<2;j++){var q={x:p.x+dx+i,y:p.y+dy+j};if(!same(q,p)&&!occupied(q))ok=false;}if(ok)return false;}
         return true;
     }
-    function expansionArgs(t,m){var a=pathArgs(t.p,t.z,m);a.slopeType=t.sd===null?0:1;a.slopeDirection=t.sd===null?0:t.sd;return a;}
-    function expansionLink(t){var d=t.d,e=pathElement(t.p,t.z),prev=elements(t.prev.x,t.prev.y).filter(function(q){return q.type==='footpath'&&!q.isQueue&&!q.isGhost&&edgeHeight(q,d)===t.inZ;})[0];return !!(e&&prev&&!e.isQueue&&e.slopeDirection===t.sd&&edgeHeight(e,rev(d))===t.inZ&&(e.edges&(1<<rev(d)))&&(prev.edges&(1<<d)));}
+    // Native bridge construction passes the direction from the preceding tile.
+    // Avoid obstructed seams instead of using that action to remove existing walls.
+    function expansionWall(es,d,z0,z1){
+        return es.some(function(e){return e.type==='wall'&&!e.isGhost&&e.direction===d&&(!Number.isFinite(e.baseZ)||!Number.isFinite(e.clearanceZ)||e.baseZ<z1&&e.clearanceZ>z0);});
+    }
+    function expansionSeamClear(t,from,to){
+        var lo=Math.min(t.z,t.inZ-16),hi=Math.max(t.z+(t.sd===null?32:48),t.inZ+48);
+        return !expansionWall(from,t.d,lo,hi)&&!expansionWall(to,rev(t.d),lo,hi);
+    }
+    // Read fresh tile elements, never planning-cache wrappers: native insertion
+    // can relocate the tile block, even in a synchronous action callback.
+    function expansionLive(p){return inside(p.x,p.y)?map.getTile(p.x,p.y).elements:[];}
+    function expansionSource(t,es){
+        // Native connection lookup stops at the first path whose base is the
+        // incoming height (or one step below it). A lower incompatible path
+        // can shadow the intended upper path; do not select a different one.
+        for(var i=0;i<es.length;i++){var e=es[i];
+            if(e.type==='footpath'&&(e.baseZ===t.inZ||e.baseZ===t.inZ-16))
+                return !e.isGhost&&!e.isQueue&&edgeHeight(e,t.d)===t.inZ?e:null;
+        }return null;
+    }
+    function expansionPiece(t,es){return es.filter(function(e){return e.type==='footpath'&&!e.isGhost&&!e.isQueue&&e.baseZ===t.z&&e.slopeDirection===t.sd;})[0]||null;}
+    function expansionArgs(t,m){var a=pathArgs(t.p,t.z,m);a.direction=t.d;a.slopeType=t.sd===null?0:1;a.slopeDirection=t.sd===null?0:t.sd;return a;}
+    function expansionLinkState(t,gate){
+        var to=expansionLive(t.p),from=expansionLive(t.prev),e=expansionPiece(t,to),prev=gate?null:expansionSource(t,from);
+        var seam=expansionSeamClear(t,from,to),shape=!!(e&&edgeHeight(e,rev(t.d))===t.inZ),source=gate?sameGate(gate):!!prev;
+        var linked=!!(shape&&source&&seam&&(e.edges&(1<<rev(t.d)))&&(gate||prev.edges&(1<<t.d)));
+        return {linked:linked,piece:e,prev:prev,shape:shape,source:source,seam:seam,
+            detail:'from '+key(t.prev)+' edge '+t.d+' Z '+t.inZ+' mask '+(prev?prev.edges:gate?'gate':'missing')+' | to '+key(t.p)+' edge '+rev(t.d)+' Z '+t.z+' slope '+(e?e.slopeDirection:'missing')+' mask '+(e?e.edges:'missing')+(seam?'':' | wall at seam')};
+    }
+    function expansionLink(t){return expansionLinkState(t,null).linked;}
     function landingScore(p,z){var count=0;for(var dx=-4;dx<=4;dx++)for(var dy=-4;dy<=4;dy++)if(stationSpace({x:p.x+dx,y:p.y+dy},z))count++;return count;}
     // Scan distinct vertical zones incrementally; never depend on viewport coordinates.
-    function surveyZone(pt){var g=surface(elements(pt.x,pt.y));if(!g||!g.hasOwnership||g.parkFences)return;
-        var base=terrainTop(g),levels=[base,base+32,base+64,base-48];
+    function surveyZone(pt){var g=surface(elements(pt.x,pt.y));if(!g||!g.hasOwnership)return;
+        var base=terrainTop(g),deck=g.waterHeight>0?Math.ceil((g.waterHeight+8)/8)*8:base,levels=[deck,deck+16,deck+32,deck+64,base-48].filter(function(z,i,a){return a.indexOf(z)===i;});
         levels.forEach(function(z){var k=key(pt)+':'+z;if(!stationSpace(pt,z)){delete globalZones[k];return;}
             var room=0;for(var dx=-4;dx<=4;dx+=2)for(var dy=-4;dy<=4;dy+=2)if(stationSpace({x:pt.x+dx,y:pt.y+dy},z))room++;
             if(room>=10)globalZones[k]={p:pt,z:z,room:room*3,height:heightClass(pt,z)};else delete globalZones[k];});
     }
     function zoneTargets(limit){var keys=Object.keys(globalZones);if(limit&&keys.length>limit){var start=(state.cycles*limit)%keys.length;keys=keys.slice(start).concat(keys.slice(0,start)).slice(0,limit);}return keys.map(function(k){return globalZones[k];}).filter(function(a){return stationSpace(a.p,a.z);});}
+    // Destination-first 3D corridor search. No map mutation or native queries in planning.
+    // Elevation is an EDGE height, not a tile height. A ramp changes by 16 world units;
+    // it has exactly two usable edges and may only be continued in its own axis.
+    // This phase performs more native tile reads per unit than ordinary scoring.
+    // Yield after eight checkpoints even when the time clock still has room.
+    function growthCheckpoint(){if(planningWork&&planningWork.units>=8)throw WORK_YIELD;workCheck();}
+    function growthSegmentKey(p,z,sd){return key(p)+':'+z+':'+(sd===null?'flat':sd);}
+    function growthSegmentBlocked(p,z,sd){var f=state.growthFailures&&state.growthFailures[growthSegmentKey(p,z,sd)];return !!(f&&f.until>state.cycles&&f.tick+32000>date.ticksElapsed);}
+    function rememberGrowthFailure(t,reason){
+        var f=state.growthFailures||(state.growthFailures={}),k=growthSegmentKey(t.p,t.z,t.sd);
+        f[k]={until:state.cycles+24,tick:date.ticksElapsed,reason:reason};
+        var keys=Object.keys(f);if(keys.length>256)keys.sort(function(a,b){return f[a].tick-f[b].tick;}).slice(0,keys.length-256).forEach(function(k){delete f[k];});
+    }
+    function growthRoot(p){
+        var es=elements(p.x,p.y),g=surface(es),e=pathElement(p,p.z);
+        if(!e||!g||!g.hasOwnership&&!g.hasConstructionRights||e.isGhost||e.isQueue||typeof e.edges!=='number'||!e.edges)return null;
+        var modern=Number.isInteger(e.surfaceObject)&&e.surfaceObject>=0&&e.surfaceObject<65535&&Number.isInteger(e.railingsObject)&&e.railingsObject>=0&&e.railingsObject<65535;
+        if(!modern&&!(Number.isInteger(e.object)&&e.object>=0&&e.object<65535))return null;
+        return {p:{x:p.x,y:p.y},z:e.baseZ,sd:e.slopeDirection,edges:e.edges,m:modern?{z:e.baseZ,object:e.surfaceObject,railings:e.railingsObject,flags:0}:{z:e.baseZ,object:e.object,railings:0,flags:2}};
+    }
+    function growthStart(r,d){return !(r.edges&(1<<d))?edgeHeight({baseZ:r.z,slopeDirection:r.sd},d):null;}
+    function growthStep(prev,d,inZ,c){return {p:add(prev,d),prev:prev,d:d,z:inZ+(c<0?-16:0),sd:c===0?null:c>0?d:rev(d),inZ:inZ,endZ:inZ+c*16};}
+    function growthTreeObject(id){
+        var ids=planningWork&&(planningWork.growthTreeIds||(planningWork.growthTreeIds={}));
+        if(ids&&Object.prototype.hasOwnProperty.call(ids,id))return ids[id];var o=null;
+        try{if(typeof objectManager!=='undefined'&&typeof objectManager.getObject==='function')o=objectManager.getObject('small_scenery',id);else o=objects('small_scenery').filter(function(x){return x&&x.index===id;})[0];}catch(e){}
+        var ok=!!(o&&/tree|pine|oak|birch|spruce|fir tree|beech|willow|poplar|maple/i.test(String(o.name||'')+' '+String(o.identifier||'')));
+        if(ids)ids[id]=ok;return ok;
+    }
+    function matchesTreeStep(e,a){return !!(e&&e.type==='small_scenery'&&!e.isGhost&&e.object===a.args.object&&e.quadrant===a.args.quadrant&&e.baseZ===a.args.z);}
+    function pathTreeSteps(t){
+        if(!state.terrainWork||state.profile===0||park.getFlag('forbidTreeRemoval'))return [];
+        var es=elements(t.p.x,t.p.y),g=surface(es),height=t.sd===null?32:48;
+        if(!g||!g.hasOwnership||g.waterHeight||g.slope!==0||airFree(es,t.z,height))return [];
+        var prep=prepTile(t.p,g.baseZ,growthTreeObject);
+        if(!prep||prep.steps.some(function(a){return a.action!=='smallsceneryremove';}))return [];
+        return prep.steps.filter(function(a){return es.some(function(e){return matchesTreeStep(e,a)&&e.baseZ<t.z+height&&e.clearanceZ>t.z;});});
+    }
+    function growthFits(t,planned){
+        if(contains(planned,t.p))return false;
+        var es=elements(t.p.x,t.p.y),from=elements(t.prev.x,t.prev.y),g=surface(es),trees=pathTreeSteps(t);
+        if(!expansionPath(t.p,t.z,t.sd,t.prev,planned,null,true,trees))return false;
+        if(trees.length)t.trees=trees;else delete t.trees;
+        if(!expansionSeamClear(t,from,es))return false;
+        // A planned predecessor need not exist yet, but an actual path root
+        // must be the one the native neighbour lookup can connect to.
+        if(from.some(function(e){return e.type==='footpath'&&edgeHeight(e,t.d)===t.inZ;})&&!expansionSource(t,from))return false;
+        if(!pathSurfaceFits(g,t.z,t.sd)){t.terrain=portalTerrainPlan(t.p,t.z,t.sd,es);if(!t.terrain)return false;}else delete t.terrain;
+        return true;
+    }
+    // Verify contiguous developable surface, not just a count of unrelated clear tiles.
+    function growthRoom(pt,z,route,minRoom){
+        if(!districtSpace(pt,z))return 0;
+        var planned=route||[],seen={},todo=[pt],head=0,room=0;seen[key(pt)]=true;
+        while(head<todo.length){var p=todo[head++];
+            if(!same(p,pt)){if(contains(planned,p))continue;room++;}
+            for(var d=0;d<4;d++){var n=add(p,d),k=key(n);if(seen[k]||Math.abs(n.x-pt.x)>4||Math.abs(n.y-pt.y)>4)continue;seen[k]=true;
+                if(districtSpace(n,z)&&!contains(planned,n))todo.push(n);}
+        }return room>=minRoom?room:0;
+    }
+    var corridorPending=null,growthNote='';
+    function corridorPurpose(items){return items.some(function(a){return !a.kind.flat;})?'facilities':items.some(function(a){return a.kind.cat==='rollercoaster';})?'coasters':'rides';}
+    function resetCorridor(){corridorPending=null;growthNote='';}
+    function corridorWork(items){var purpose=corridorPurpose(items);
+        if(!corridorPending||corridorPending.epoch!==state.epoch||corridorPending.generation!==state.generation||
+            corridorPending.profile!==state.profile||corridorPending.purpose!==purpose||state.cycles-corridorPending.cycle>24){
+            corridorPending={work:startWork(),epoch:state.epoch,generation:state.generation,profile:state.profile,purpose:purpose,cycle:state.cycles};
+        }
+        return corridorPending.work;
+    }
+    function growthRoutePlan(available,roots,budget){
+        function no(reason){growthNote=reason;state.trace.push('Growth: '+reason);return null;}
+        if(!autoBuild()||!available.length||!roots.length&&!state.growthTip||budget<1200)return no('No eligible project, path root or cash budget');
+        var existing=activeArea();if(existing&&state.noSiteRounds<5)return no('Existing district reserved for construction');
+        var usable=available.filter(function(it){return growthEligible(it,budget);});
+        if(!usable.length)return no('Not enough cash for a destination project');
+        var cheapest=usable.reduce(function(v,it){return Math.min(v,estimate(it.kind,it.design));},Infinity);
+        var cap=isFinite(budget)?Math.min(Math.max(0,budget-cheapest*1.12),budget*[.12,.18,.25][state.profile],Math.max(0,park.cash-financeReserve(analyse()))):Infinity;
+        if(cap<1200)return no('Corridor cash cap too low: '+money(cap));
+        var range=Math.min([20,32,48][state.profile],isFinite(cap)?Math.floor(cap/500):48),minRoom=growthRoomMinimum(usable);
+        if(range<2)return no('Cannot fund a two-tile access corridor');
+        var w=workCell('growth-search-v218'),diag=w.diag||(w.diag={samples:0,ownership:0,blocked:0,room:0,water:0});
+        function describe(phase){growthNote=phase+' | roots '+(w.roots?w.roots.length:w.rootResults?w.rootResults.length:0)+' | targets '+(w.targets?w.targets.length:0)+' (water '+(w.targets?w.targets.filter(function(v){return v.water;}).length:0)+') | tried '+(w.try||0)+' | rejects: rights '+diag.ownership+', blocked '+diag.blocked+', room '+diag.room;}
+        describe('Surveying corridors');
+        // Search a rotating bounded set of path ends and junctions; include the most
+        // recent partial route even if its final segment is a ramp.
+        if(!w.roots){
+            if(!w.rootList){w.rootList=roots.slice(0,48);var tip=state.growthTip;if(tip&&tip.until>=state.cycles)w.rootList.unshift(tip.p);w.rootAt=0;w.rootResults=[];w.rootSeen={};}
+            var result=w.rootResults,seen=w.rootSeen;
+            while(w.rootAt<w.rootList.length&&result.length<12){growthCheckpoint();
+                var r=growthRoot(w.rootList[w.rootAt++]);if(!r)continue;var id=key(r.p)+':'+r.z;if(seen[id])continue;seen[id]=true;
+                var dirs=[];for(var d=0;d<4;d++){var h=growthStart(r,d);if(h===null)continue;
+                    if([0,1,-1].some(function(c){return growthFits(growthStep(r.p,d,h,c),[r.p]);}))dirs.push(d);}
+                if(dirs.length){r.dirs=dirs;result.push(r);}
+            }w.roots=result;w.samples=[];w.ri=0;w.targets=[];w.at=0;
+        }
+        // Each candidate is a ground-height target in a genuinely roomy district.
+        // First sample the cardinal directions, then offsets for curved approaches.
+        var lengths=[2,3,5,8,12,17,24,32,40,48],offsets=[0,3,-3,6,-6,10,-10];
+        while(!w.ranked&&w.ri<w.roots.length){var root=w.roots[w.ri];if(!w.samples.length){
+                root.dirs.forEach(function(d){lengths.forEach(function(l){if(l>range)return;offsets.forEach(function(o){var p=add(root.p,d,l);if(o)p=add(p,(d+1)%4,o);if(dist(root.p,p)<=range)w.samples.push({p:p,r:root,d:d,offset:o,length:l});});});});w.at=0;
+            }
+            while(w.at<w.samples.length){growthCheckpoint();var v=w.samples[w.at++],g=surface(elements(v.p.x,v.p.y));diag.samples++;
+                if(!g||!g.hasOwnership){diag.ownership++;continue;}
+                // Every route changes height in 16-world-unit steps. Align the
+                // landing to the root's edge grade, strictly ABOVE the water.
+                var base=Math.max(terrainTop(g),g.waterHeight>0?g.waterHeight+8:0),aligned=base+(16-((base-root.z)%16+16)%16)%16;
+                var levels=[aligned,aligned+16,aligned+32];
+                if(root.z>=aligned&&root.z<=aligned+64&&levels.indexOf(root.z)<0)levels.unshift(root.z);
+                for(var zi=0;zi<levels.length;zi++){
+                    var z=levels[zi],distance=dist(root.p,v.p);
+                    if(Math.abs(z-root.z)/16>=distance||!districtSpace(v.p,z)){diag.blocked++;continue;}
+                    var n=0,near=0;for(var dx=-4;dx<=4;dx+=2)for(var dy=-4;dy<=4;dy+=2){var q={x:v.p.x+dx,y:v.p.y+dy};if(districtSpace(q,z))n++;if(Math.abs(dx)+Math.abs(dy)<=4&&hasAnyPath(q,z))near++;}
+                    // The sample is only a shortlist: contiguous volume is verified
+                    // at the actual landing, with the future path removed from room.
+                    if(n<Math.max(3,Math.ceil(minRoom/3))){diag.room++;continue;}
+                    var id=key(root.p)+':'+root.z+'>'+key(v.p)+':'+z;if(state.expansionBlocked[id]>state.cycles)continue;
+                    var dest=Object.assign({},v,{z:z,key:id,water:g.waterHeight>0,rank:distance+Math.abs(root.z-z)/16+Math.abs(v.offset)*.25-n*.25+near*.5+(z-aligned)/32});
+                    w.targets.push(dest);if(dest.water)diag.water++;
+                }
+                // Do not exhaust hundreds of candidates in one direction before a
+                // useful nearby water or land landing can be tried.
+                if(w.targets.length>=40)break;
+            }
+            w.samples=[];w.ri++;
+            // Use the nearest useful roots first. Try up to six roots in a round
+            // rather than exhaustively sampling the entire park.
+            if(w.targets.length>=16||w.targets.length>=8&&w.ri>=2)break;
+            if(w.ri>=6)break;
+        }
+        if(!w.ranked){w.targets.sort(function(a,b){return a.rank-b.rank;});var targetGroups={},first=[],later=[];w.targets.forEach(function(v){var k=key(v.r.p)+':'+v.d+':'+Math.sign(v.offset)+':'+(v.water?'water':'land');if(!targetGroups[k]){targetGroups[k]=1;first.push(v);}else later.push(v);});w.targets=first.concat(later).slice(0,16);w.ranked=true;w.try=0;}
+        function makePlan(v,route){
+            if(route.length<2||route.length>range)return null;
+            // A saved search can span decision rounds. Recheck the root, EVERY
+            // segment and the current destination against live tiles and budget.
+            var live=growthRoot({x:v.r.p.x,y:v.r.p.y,z:v.r.z});
+            if(!live||growthStart(live,route[0].d)!==route[0].inZ)return null;
+            var checked=[],planned=[live.p];
+            for(var i=0;i<route.length;i++){var t=Object.assign({},route[i]);if(!growthFits(t,planned))return null;checked.push(t);planned.push(t.p);}
+            route=checked;var portals=route.filter(function(t){return !!t.terrain;}).length,trees=route.reduce(function(n,t){return n+(t.trees?t.trees.length:0);},0);
+            if(portals>6||trees>8||route.length*500+portals*800+trees*500>cap)return null;
+            var last=route[route.length-1];if(last.sd!==null||last.z!==v.z||!same(last.p,v.p))return null;
+            var room=growthRoom(last.p,last.z,route.slice(0,-1).map(function(t){return t.p;}),minRoom);if(!room)return null;
+            var under=route.some(function(t){var g=surface(elements(t.p.x,t.p.y));return g&&!t.terrain&&g.baseZ>=t.z+(t.sd===null?32:48);});
+            var over=route.some(function(t){var g=surface(elements(t.p.x,t.p.y));return g&&t.z>terrainTop(g);});
+            var wet=districtHeight(last.p,last.z)==='water deck',ramps=route.some(function(t){return t.sd!==null;});
+            var label=(wet?'Water deck':under&&over?'Multi-level':under?'Tunnel':over?'Bridge':ramps?'Sloped':'Ground')+' growth access ('+key(last.p)+')';
+            return {expansion:true,strategic:true,areaRoom:room,route:route,materials:live.m,key:v.key,budget:cap,score:state.profile===2?220:160,label:label};
+        }
+        while(w.try<w.targets.length){describe('Routing '+(w.targets[w.try].water?'water deck':'land')+' '+(w.try+1)+'/'+w.targets.length);var v=w.targets[w.try],r=v.r,tw=workCell('growth-target:'+w.try);
+            // Fast straight trials: vary bridge/depth and both ends of the ramps.
+            // Unlike the previous corridor, every candidate explicitly returns to
+            // the target's ground height. Flat-tile turns are handled by A* below.
+            if(!tw.patterns){tw.patterns=[];tw.pi=0;if(!v.offset){
+                var start=growthStart(r,v.d),n=v.length;if(start!==null&&(v.z-start)%16===0){
+                    var levels=[0,1,-1,2,-2,3,-3,4,-4,5,-5,6,-6];
+                    levels.forEach(function(l){var top=start+l*16,delta=(v.z-top)/16,ramps=Math.abs(l)+Math.abs(delta);if(!Number.isInteger(delta)||ramps+1>n)return;
+                        var slack=n-ramps-1;for(var a=0;a<=Math.min(slack,3);a++)for(var b=1;b<=Math.min(slack-a+1,3);b++)tw.patterns.push({l:l,delta:delta,a:a,b:b});});
+                }
+            }}
+            while(tw.pi<tw.patterns.length){var pattern=tw.patterns[tw.pi];
+                if(!tw.pattern){growthCheckpoint();tw.pattern={route:[],prev:r.p,h:growthStart(r,v.d),j:0,bad:false};}
+                var pp=tw.pattern;
+                // b = count of flats AFTER the return slope, so the final tile is a flat landing.
+                while(!pp.bad&&pp.j<v.length){growthCheckpoint();var j=pp.j,c=j>=pattern.a&&j<pattern.a+Math.abs(pattern.l)?Math.sign(pattern.l):j>=v.length-pattern.b-Math.abs(pattern.delta)&&j<v.length-pattern.b?Math.sign(pattern.delta):0;
+                    var t=growthStep(pp.prev,v.d,pp.h,c);if(!growthFits(t,[r.p].concat(pp.route.map(function(t){return t.p;})))){pp.bad=true;break;}pp.route.push(t);pp.prev=t.p;pp.h=t.endZ;pp.j++;}
+                if(!pp.bad){growthCheckpoint();var p=makePlan(v,pp.route);if(p){growthNote=p.label;state.trace.unshift(p.label+' | '+p.areaRoom+' contiguous buildable tiles | '+pp.route.length+' tiles / '+pp.route.filter(function(t){return t.sd!==null;}).length+' ramps');return p;}}
+                tw.pi++;tw.pattern=null;
+            }
+            // Small target-directed A* for a bend, nonuniform terrain or staggered slopes.
+            // Each node includes direction and incoming edge Z; no 2D shortcuts through a ride.
+            if(!tw.todo){tw.todo=[{p:r.p,endZ:r.z,sd:r.sd,d:-1,route:[],g:0,f:0}];tw.seen={};tw.nodes=0;}
+            var maxNodes=[120,220,360][state.profile];
+            while(tw.todo.length&&tw.nodes<maxNodes){growthCheckpoint();tw.todo.sort(function(a,b){return a.f-b.f||a.g-b.g;});var node=tw.todo.shift();tw.nodes++;
+                if(same(node.p,v.p)&&node.route.length){var plan=makePlan(v,node.route);if(plan){growthNote=plan.label;state.trace.unshift(plan.label+' | '+plan.areaRoom+' contiguous buildable tiles | '+node.route.length+' tiles / '+tw.nodes+' route states');return plan;}}
+                if(node.route.length>=range||node.route.length+dist(node.p,v.p)>range)continue;
+                for(var d=0;d<4;d++){var first=!node.route.length,edge=first?growthStart(r,d):node.endZ;
+                    if(edge===null||!first&&(d===rev(node.d)||node.sd!==null&&d!==node.d))continue;
+                    var cs=[0,1,-1];for(var k=0;k<cs.length;k++){var t=growthStep(node.p,d,edge,cs[k]);if(!growthFits(t,[r.p].concat(node.route.map(function(q){return q.p;}))))continue;
+                        var g=node.g+1+(t.terrain?2:0)+(t.trees?t.trees.length:0)+(cs[k]!==0?.18:0)+(node.d>=0&&d!==node.d?.1:0),id=key(t.p)+':'+t.endZ+':'+d+':'+t.sd,heur=dist(t.p,v.p)+Math.abs(t.endZ-v.z)/16;
+                        if(tw.seen[id]!==undefined&&tw.seen[id]<=g)continue;tw.seen[id]=g;tw.todo.push({p:t.p,endZ:t.endZ,sd:t.sd,d:d,route:node.route.concat([t]),g:g,f:g+heur*1.25});
+                    }
+                }
+            }w.try++;
+        }
+        describe('No validated district');state.trace.push('Growth: '+growthNote);return null;
+    }
+
     function expansionPlan(available,roots,profile,budget){
+        var district=growthRoutePlan(available,roots,budget);if(district)return district;
+        return legacyExpansionPlan(available,roots,profile,budget);
+    }
+    function legacyExpansionPlan(available,roots,profile,budget){
         // Bounded search, then check whether an actual supported ride can fit beyond the corridor.
         if(!roots.length||budget<1200){state.trace.unshift('Expansion: no owned normal path or insufficient budget');return null;}
         if(!available.some(function(a){return !a.kind.flat||materials(flatPath(elements(roots[0].x,roots[0].y),true)||{flags:0});}))return null;
-        var candidates=[],stalled=state.noSiteRounds>=6,max=[10,24,48][state.profile]+(stalled?[4,16,48][state.profile]:0),expanded=0,limit=[120,210,360][state.profile];
-        var searchRoots=roots.filter(function(root){var m=flatPath(elements(root.x,root.y),true,root.z);return m&&DIRS.some(function(_,d){var q=add(root,d);return [-1,0,1].some(function(c){return expansionPath(q,m.z+(c<0?-16:0),c===0?null:c>0?d:rev(d),root,[]);});});});
-        var zones=zoneTargets(slicedRuntime?192:0);
+        // First try a short useful corridor, including height changes across tracks.
+        // The old one-way straight-ramp corridor is superseded by growthRoutePlan.
+        var ew=workCell("expand-main"),candidates=ew.candidates||(ew.candidates=[]),stalled=state.noSiteRounds>=6,max=[10,24,48][state.profile]+(stalled?[4,16,48][state.profile]:0),expanded=ew.expanded||0,limit=[120,210,360][state.profile];
+        var rootWork=workCell('expand-frontiers'),rootList=rootWork.list||(rootWork.list=roots.slice(0,slicedRuntime?96:roots.length)),searchRoots=rootWork.results||(rootWork.results=[]);
+        for(var ri=rootWork.at||0;ri<rootList.length;ri++){rootWork.at=ri;workCheck();var root=rootList[ri],m=flatPath(elements(root.x,root.y),true,root.z);
+            if(m&&DIRS.some(function(_,d){return [-1,0,1].some(function(c){return growthFits(growthStep(root,d,m.z,c),[root]);});}))searchRoots.push(root);
+            rootWork.at=ri+1;
+        }
+        searchRoots=searchRoots.slice();var minRoom=growthRoomMinimum(available);
+        var zones=workOnce("expand-zones",function(){return zoneTargets(slicedRuntime?192:0);}).slice();
         zones.sort(function(a,b){return b.room-a.room;});
         // Rotate through equally roomy zones instead of always choosing the first patch of desert.
         var zi=zones.length?(state.cycles*7)%zones.length:0;zones=zones.slice(zi).concat(zones.slice(0,zi)).slice(0,48);
@@ -976,20 +1981,20 @@
         searchRoots=mainRoots.concat(tail.slice(offset).concat(tail.slice(0,offset)).slice(0,rootLimit-mainRoots.length)).map(function(a){return a.p;});
         state.trace.push('Global zones: '+zones.length+' sampled open areas; '+searchRoots.length+' eligible frontier starts');
         searchRoots.forEach(function(root){var m=flatPath(elements(root.x,root.y),true,root.z);if(!m)return;
-            var todo=[{p:root,z:m.z,sd:null,d:-1,route:[],endZ:m.z}],head=0,seen={};
-            while(head<todo.length&&head<limit){if(zones.length&&head%(goal?2:8)===0&&todo.length-head>8){var rest=todo.slice(head);rest.forEach(function(a){if(a.rank===undefined)a.rank=zoneDistance(a.p,a.endZ)+a.route.length*.45;});rest.sort(function(a,b){return a.rank-b.rank;});todo=todo.slice(0,head).concat(rest);}var n=todo[head++];expanded++;
+            var rw=workCell("root:"+key(root)+":"+m.z);if(rw.done)return;var todo=rw.todo||(rw.todo=[{p:root,z:m.z,sd:null,d:-1,route:[],endZ:m.z}]),head=rw.head||0,seen=rw.seen||(rw.seen={});
+            while(head<todo.length&&head<limit){rw.head=head;rw.todo=todo;workCheck();if(zones.length&&head%(goal?2:8)===0&&todo.length-head>8){var rest=todo.slice(head);rest.forEach(function(a){if(a.rank===undefined)a.rank=zoneDistance(a.p,a.endZ)+a.route.length*.45;});rest.sort(function(a,b){return a.rank-b.rank;});todo=todo.slice(0,head).concat(rest);}var n=todo[head++];expanded++;ew.expanded=expanded;rw.head=head;rw.todo=todo;
                 if(n.route.length>=3&&n.sd===null&&stationSpace(n.p,n.z)){
                     // Cheap sample before full landing assessment; prefer different layers on stagnation.
                     var room=0;for(var dx=-4;dx<=4;dx+=2)for(var dy=-4;dy<=4;dy+=2)if(stationSpace({x:n.p.x+dx,y:n.p.y+dy},n.z))room++;
-                    if(room>=7){var id=key(root)+'>'+key(n.p)+':'+n.z;if(!(state.expansionBlocked[id]>state.cycles))candidates.push({route:n.route,root:root,m:m,key:id,room:room*3,score:room*3-n.route.length*.5+(stalled&&heightClass(n.p,n.z)!=='surface'?12:0)-(goal?zoneDistance(n.p,n.z)*2:0)});}
+                    if(room>=Math.max(3,Math.ceil(minRoom/3))){var id=key(root)+'>'+key(n.p)+':'+n.z;if(!(state.expansionBlocked[id]>state.cycles))candidates.push({route:n.route,root:root,m:m,key:id,room:room*3,score:room*3-n.route.length*.5+(stalled&&heightClass(n.p,n.z)!=='surface'?12:0)-(goal?zoneDistance(n.p,n.z)*2:0)});}
                 }
                 if(n.route.length>=max)continue;
                 for(var d=0;d<4;d++){if(n.d>=0&&d===rev(n.d)||n.sd!==null&&d!==n.d)continue;var q=add(n.p,d),planned=n.route.map(function(t){return t.p;});if(same(q,root)||contains(planned,q))continue;
                     for(var change=-1;change<=1;change++){var base=n.endZ+(change<0?-16:0),sd=change===0?null:change>0?d:rev(d),endZ=n.endZ+change*16;
-                        var id2=key(q)+':'+endZ+':'+d+':'+sd;if(seen[id2]||!expansionPath(q,base,sd,n.p,planned))continue;
-                        seen[id2]=true;var t={p:q,prev:n.p,d:d,z:base,sd:sd,inZ:n.endZ,endZ:endZ};todo.push({p:q,z:base,sd:sd,d:d,route:n.route.concat([t]),endZ:endZ});}
+                        var id2=key(q)+':'+endZ+':'+d+':'+sd,t=growthStep(n.p,d,n.endZ,change);if(seen[id2]||!growthFits(t,planned)||t.terrain&&n.route.filter(function(t){return !!t.terrain;}).length>=6)continue;
+                        seen[id2]=true;todo.push({p:q,z:base,sd:sd,d:d,route:n.route.concat([t]),endZ:endZ});}
                 }
-            }
+            }rw.done=true;
         });
         candidates.sort(function(a,b){return b.score-a.score;});
         // Distribute landing trials across height layers and distant sectors rather than six nearby variants.
@@ -997,37 +2002,204 @@
         // Test a small number of landings in a temporary JS tile view. No game tiles modified.
         var kinds=available.slice().sort(compareBuild);
         for(var i=0;i<Math.min(candidates.length,mobileLibrary()?2:6);i++){var c=candidates[i],last=c.route[c.route.length-1],saved={},ok=false,chosen=null,chosenSite=null;
-            if(c.route.length*500>budget)continue;
+            if(c.route.length*500+c.route.reduce(function(n,t){return n+(t.trees?t.trees.length*500:0);},0)>budget)continue;var lw=workCell("landing:"+i);if(lw.rejected)continue;var oldPrefix=planningWork&&planningWork.prefix;if(planningWork)planningWork.prefix="landing:"+i+":";
             try{c.route.forEach(function(t,j){var k=key(t.p);saved[k]=elements(t.p.x,t.p.y);var next=c.route[j+1];tileCache[k]=saved[k].concat([{type:'footpath',isGhost:false,isQueue:false,baseZ:t.z,clearanceZ:t.z+(t.sd===null?32:48),slopeDirection:t.sd,edges:(1<<rev(t.d))|(next?1<<next.d:0),surfaceObject:c.m.flags===0?c.m.object:null,railingsObject:c.m.railings,object:c.m.flags===2?c.m.object:null}]);});
                 // Ensure the landing can support a real project with existing queue/exit constraints.
-                connectionCache={};for(var j=0;j<Math.min(kinds.length,4)&&!ok;j++){var item=kinds[j];if(item.kind.flat&&(!materials(c.m)||!objects('station').some(function(o){return !!o;})))continue;activeDesign=item.design||null;
+                connectionCache=lw.connections||(lw.connections={});for(var j=0;j<Math.min(kinds.length,4)&&!ok;j++){var item=kinds[j];if(item.kind.flat&&(!materials(c.m)||!objects('station').some(function(o){return !!o;})))continue;activeDesign=item.design||null;
                     var a=flatPath(elements(last.p.x,last.p.y),true,last.z);if(!a)continue;
-                    for(var d=0;d<4&&!ok;d++){var ss=sites(item.kind,last.p,d,a,profile,last.p,[]);var viable=ss.filter(function(site){return budget>=estimate(item.kind,item.design)+site.paths.length*120+c.route.length*500;})[0];if(viable){ok=true;chosen=item;chosenSite=viable;}}
+                    for(var d=0;d<4&&!ok;d++){var ss=sites(item.kind,last.p,d,a,profile,last.p,[]);var viable=ss.filter(function(site){return budget>=estimate(item.kind,item.design)+site.paths.length*120+c.route.length*500+c.route.reduce(function(n,t){return n+(t.trees?t.trees.length*500:0);},0);})[0];if(viable){ok=true;chosen=item;chosenSite=viable;}}
                 }
-            }finally{Object.keys(saved).forEach(function(k){tileCache[k]=saved[k];});activeDesign=null;connectionCache={};}
-            if(!ok)state.expansionBlocked[c.key]=state.cycles+6;
+            }finally{Object.keys(saved).forEach(function(k){tileCache[k]=saved[k];});activeDesign=null;connectionCache={};if(planningWork)planningWork.prefix=oldPrefix;}
+            if(!ok){lw.rejected=true;state.expansionBlocked[c.key]=state.cycles+6;}
             if(ok){state.trace.unshift('Expansion: '+expanded+' search states; '+c.route.length+' tiles; '+c.route.filter(function(t){return t.sd!==null;}).length+' slopes; landing Z '+last.z+' ('+heightClass(last.p,last.z)+'); future '+chosen.kind.name);return {expansion:true,route:c.route,materials:c.m,key:c.key,budget:budget,score:Math.min(100,chosen.score),label:'Open building area for '+chosen.kind.name+' ('+key(last.p)+')',project:{item:chosen,site:chosenSite,z:last.z}};}
         }
+        var district=strategicArea(available,candidates,budget);if(district)return district;
         state.trace.unshift('Expansion blocked: '+expanded+' search states from '+searchRoots.length+'/'+roots.length+' usable starts; '+candidates.length+' landings; no validated destination in bounded scan');return null;
     }
-    function runExpansion(plan){var round=latestRound(),epoch=state.epoch,generation=state.generation,index=0,spent=0,quotes=[],route=plan.route;
+    function runExpansion(plan){
+        resetCorridor();
+        var round=latestRound(),epoch=state.epoch,generation=state.generation,index=0,spent=0,route=plan.route,ended=false,created=[],portal=null,ending=false;
+        tileCache=null; // planning is complete; never reuse map wrappers across native actions
         state.busy=true;outcome(round,'Expanding');event(round,'PLAN',plan.label+' | '+route.length+' tiles');
-        function alive(){return epoch===state.epoch&&generation===state.generation&&state.running&&supported()&&!context.paused;}
-        function end(msg,success){if(generation!==state.generation)return;state.decision=msg;event(round,success?'OK':'FAILED',msg);outcome(round,success?'Completed':'Expansion interrupted');if(!success){state.expansionBlocked[plan.key]=state.cycles+8;route.forEach(function(t){var a=state.ownedPaths[key(t.p)+':'+t.z];if(a&&a.id===-1)a.orphan=true;});}else {state.expansions++;state.landing={p:{x:route[route.length-1].p.x,y:route[route.length-1].p.y,z:route[route.length-1].z},until:state.cycles+5};if(plan.project){state.expansionProject=plan.project;state.expansionProject.route=route;state.expansionProject.profile=state.profile;}}finish();log(msg);}
-        function quote(i){if(!alive()){end('Expansion stopped',false);return;}if(i===route.length){index=0;step();return;}
-            var t=route[i];context.queryAction('footpathplace',expansionArgs(t,plan.materials),function(q){if(!alive()){end('Expansion stopped',false);return;}if(!validResult(q)||(!park.getFlag('noMoney')&&(typeof q.cost!=='number'||!isFinite(q.cost)))){end('Expansion preflight '+key(t.p)+': '+errorText(q),false);return;}quotes[i]=Math.max(0,q.cost||0);var total=quotes.reduce(function(a,b){return a+b;},0);if(!park.getFlag('noMoney')&&(total>plan.budget||park.cash-total<PROFILES[state.profile].reserve)){end('Expansion over budget',false);return;}quote(i+1);});}
-        function step(){if(!alive()){end('Expansion stopped; completed paths retained',false);return;}if(index===route.length){end('Done: '+plan.label,true);return;}
-            var t=route[index],args=expansionArgs(t,plan.materials);function check(){return expansionPath(t.p,t.z,t.sd,t.prev,[])&&elements(t.prev.x,t.prev.y).some(function(e){return e.type==='footpath'&&edgeHeight(e,t.d)===t.inZ;});}
-            if(!check()){end('Expansion site changed '+key(t.p),false);return;}
-            context.queryAction('footpathplace',args,function(q){if(!alive()||!check()||!validResult(q)){end('Expansion query rejected '+key(t.p)+': '+errorText(q),false);return;}
-                var cost=Math.max(0,q.cost||0);if(!park.getFlag('noMoney')&&(typeof q.cost!=='number'||!isFinite(q.cost)||spent+cost>plan.budget||park.cash-cost<PROFILES[state.profile].reserve)){end('Expansion budget changed',false);return;}
-                event(round,'EXECUTE','footpathplace '+key(t.p)+' Z '+t.z+' slope '+t.sd);
-                context.executeAction('footpathplace',args,function(r){if(generation!==state.generation)return;if(!validResult(r)){end('Expansion execution rejected: '+errorText(r),false);return;}
-                    state.actions++;state.built++;spent+=cost;var e=pathElement(t.p,t.z);if(e){recordPath(t.p,t.z,-1,e);state.ownedPaths[key(t.p)+':'+t.z].expires=date.ticksElapsed+8000;}if(!expansionLink(t)){end('Expansion edge mismatch '+key(t.p),false);return;}if(flatPath(elements(t.p.x,t.p.y),true))state.anchorCache[key(t.p)+':'+t.z]={x:t.p.x,y:t.p.y,z:t.z};index++;if(slicedRuntime)buildContinuation=step;else step();});});}
-        try{quote(0);}catch(e){end('Expansion error: '+String(e),false);}
+        function alive(){return !ended&&epoch===state.epoch&&generation===state.generation&&state.running&&supported()&&!context.paused&&!state.dry&&autoBuild();}
+        function rememberTip(){
+            if(!index||plan.seedGate)return;var tip=route[index-1];
+            state.growthTip={p:{x:tip.p.x,y:tip.p.y,z:tip.z},until:state.cycles+60};
+            if(tip.sd===null)state.anchorCache[key(tip.p)+':'+tip.z]=state.growthTip.p;
+        }
+        function end(msg,success,rejected){
+            if(ended||ending||generation!==state.generation)return;
+            if(portal&&!success&&!pathElement(portal.p,portal.pathZ)){
+                ending=true;restorePortal(portal,function(ok){ending=false;portal=null;if(!ok)msg+=' | portal terrain not restored';end(msg,success,rejected);});return;
+            }
+            ended=true;state.decision=msg;event(round,success?'OK':'FAILED',msg);
+            if(!success){
+                if(rejected&&route[index])rememberGrowthFailure(route[index],msg);
+                state.expansionBlocked[plan.key]=state.cycles+(plan.strategic&&rejected?2:8);
+                if(round&&rejected)round.failureSummary=['Expansion: '+msg,'Route: '+plan.label,'Verified path tiles: '+index+'/'+route.length,'Rejected geometry temporarily excluded; connected prefix kept'];
+                // Keep the verified, connected prefix available to the next search.
+                // Only an actually constructed, unlinked segment is an orphan.
+                created.slice(index).forEach(function(a){if(a&&!a.foundation)a.orphan=true;});rememberTip();
+                if(index)event(round,'PREFIX RETAINED',index+' connected tiles; next search may continue at '+key(route[index-1].p)+' Z '+route[index-1].z);
+                outcome(round,'Expansion deferred: '+msg);
+            }else{
+                state.expansions++;state.growthTip=null;var tip=route[route.length-1];state.landing={p:{x:tip.p.x,y:tip.p.y,z:tip.z},until:state.cycles+(plan.strategic?60:5)};
+                if(plan.strategic)state.areaPlan={p:tip.p,z:tip.z,room:plan.areaRoom,month:date.monthsElapsed,until:gameMonth()+1,route:route};
+                if(plan.project){state.expansionProject=plan.project;state.expansionProject.route=route;state.expansionProject.profile=state.profile;}outcome(round,'Completed');
+            }
+            finish();log(msg);
+        }
+        function safeStep(t,allowPortal,allowTrees){
+            var gate=index===0&&plan.seedGate;
+            var trees=allowTrees?pathTreeSteps(t):[];
+            if(trees.length&&(!t.trees||!trees.every(function(a){return t.trees.some(function(b){return a.args.object===b.args.object&&a.args.quadrant===b.args.quadrant&&a.args.z===b.args.z;});})))return false;
+            if(!expansionPath(t.p,t.z,t.sd,t.prev,[],gate,allowPortal&&!!t.terrain,trees))return false;
+            var g=surface(elements(t.p.x,t.p.y));
+            if(!pathSurfaceFits(g,t.z,t.sd)&&(!allowPortal||!samePortal(t.terrain,portalTerrainPlan(t.p,t.z,t.sd,elements(t.p.x,t.p.y)))))return false;
+            var from=expansionLive(t.prev),to=expansionLive(t.p);
+            if(!expansionSeamClear(t,from,to))return false;
+            return gate?sameGate(gate)&&same(t.prev,gate.p)&&t.d===gate.d&&t.inZ===gate.z:!!expansionSource(t,from);
+        }
+        function reserve(){return plan.seedGate||plan.strategic?financeReserve(analyse()):PROFILES[state.profile].reserve;}
+        function payable(q,extra){return validResult(q)&&(park.getFlag('noMoney')||typeof q.cost==='number'&&isFinite(q.cost)&&spent+Math.max(0,q.cost)+extra<=plan.budget&&park.cash-Math.max(0,q.cost)-extra>=reserve());}
+        function restorePortal(a,done){
+            if(generation!==state.generation||context.paused||!supported()||!portalLandSafe(a.p)||!portalLandMatches(a.p,a.z,a.slope)){done(false);return;}
+            var args=portalLandArgs(a.p,a.oldZ,a.oldSlope);
+            event(round,'PORTAL ROLLBACK','Restore '+key(a.p)+' Z '+a.oldZ+' slope '+a.oldSlope);
+            try{context.queryAction('landsetheight',args,function(q){
+                if(generation!==state.generation)return;
+                if(!payable(q,0)||!portalLandSafe(a.p)||!portalLandMatches(a.p,a.z,a.slope)){done(false);return;}
+                try{context.executeAction('landsetheight',args,function(r){
+                    if(generation!==state.generation)return;
+                    var ok=validResult(r)&&portalLandMatches(a.p,a.oldZ,a.oldSlope);if(ok){state.actions++;spent+=Math.max(0,q.cost||0);event(round,'PORTAL RESTORED',key(a.p));}done(ok);
+                });}catch(e){done(false);}
+            });}catch(e){done(false);}
+        }
+        function preparePortal(t,where,retry){
+            var edit=portalTerrainPlan(t.p,t.z,t.sd,elements(t.p.x,t.p.y));
+            if(!samePortal(t.terrain,edit)||!alive()||!safeStep(t,true)){end('Portal site changed '+where,false,true);return;}
+            var args=portalLandArgs(t.p,edit.z,edit.slope);
+            event(round,'PORTAL QUERY',where+' | land '+edit.oldZ+'/'+edit.oldSlope+' -> '+edit.z+'/'+edit.slope);
+            try{context.queryAction('landsetheight',args,function(q){try{
+                if(!alive()){end('Stopped before terrain work',false,false);return;}
+                if(!samePortal(edit,portalTerrainPlan(t.p,t.z,t.sd,elements(t.p.x,t.p.y)))||!safeStep(t,true)){end('Portal site changed '+where,false,true);return;}
+                // Leave room for the reverse edit and the subsequent path.
+                if(!payable(q,Math.max(0,q.cost||0)+500)){end('Portal land quote '+where+': '+(validResult(q)?'budget reserve':errorText(q)),false,!validResult(q));return;}
+                event(round,'PORTAL EXECUTE',where+' | '+quoteText(q));
+                context.executeAction('landsetheight',args,function(r){try{
+                    if(generation!==state.generation||ended)return;
+                    if(!validResult(r)){end('Portal land execution '+where+': '+errorText(r),false,true);return;}
+                    if(portalLandMatches(t.p,edit.z,edit.slope)){portal=Object.assign({},edit,{pathZ:t.z});state.actions++;spent+=Math.max(0,q.cost||0);}
+                    if(!portal||!safeStep(t,false)){end('Portal verification '+where,false,true);return;}
+                    event(round,'PORTAL VERIFIED',key(t.p)+' | Z '+edit.z+' slope '+edit.slope+'; retry same path');
+                    if(!alive()){end('Stopped after portal preparation',false,false);return;}
+                    if(slicedRuntime)buildContinuation=retry;else retry();
+                }catch(e){end('Portal error '+where+': '+String(e),false,true);}});
+            }catch(e){end('Portal query '+where+': '+String(e),false,true);}});}catch(e){end('Portal query '+where+': '+String(e),false,true);}
+        }
+        function step(){
+            if(!alive()){end('Stopped; connected prefix kept',false,false);return;}
+            if(index===route.length){end('Done: '+plan.label,true,false);return;}
+            var t=route[index],args=expansionArgs(t,plan.materials),where=key(t.p)+' Z '+t.z+' slope '+(t.sd===null?'flat':t.sd);
+            if(!safeStep(t,true,true)){end('Site changed '+where,false,true);return;}
+            function clearTrees(){
+                if(!alive()||!safeStep(t,true,true)){end('Tree clearance site changed '+where,false,true);return;}
+                var trees=pathTreeSteps(t);if(!trees.length){if(!safeStep(t,true)){end('Path still blocked '+where,false,true);return;}queryPath(false);return;}
+                var a=trees[0];event(round,'TREE QUERY',where);
+                try{context.queryAction(a.action,a.args,function(q){try{
+                    if(!alive()||!safeStep(t,true,true)||!pathTreeSteps(t).some(function(b){return b.args.z===a.args.z&&b.args.object===a.args.object&&b.args.quadrant===a.args.quadrant;})){end('Tree changed '+where,false,true);return;}
+                    if(!payable(q,500)){end('Tree clearance quote '+where+': '+(validResult(q)?'budget reserve':errorText(q)),false,!validResult(q));return;}
+                    context.executeAction(a.action,a.args,function(r){try{
+                        if(generation!==state.generation||ended)return;
+                        if(!validResult(r)||expansionLive(t.p).some(function(e){return matchesTreeStep(e,a);})){end('Tree clearance failed '+where+': '+errorText(r),false,true);return;}
+                        state.actions++;spent+=Math.max(0,q.cost||0);event(round,'TREE VERIFIED',where);
+                        if(slicedRuntime)buildContinuation=clearTrees;else clearTrees();
+                    }catch(e){end('Tree clearance error '+where+': '+String(e),false,true);}});
+                }catch(e){end('Tree quote error '+where+': '+String(e),false,true);}});}catch(e){end('Tree query error '+where+': '+String(e),false,true);}
+            }
+            function queryPath(prepared){
+            if(!alive()){end('Stopped before path placement',false,false);return;}
+            event(round,'QUERY','footpathplace '+where);
+            // Query on the LIVE prefix: a later ramp must not be rejected just
+            // because the previous ramp has not been installed yet.
+            context.queryAction('footpathplace',args,function(q){try{
+                if(!alive()){end('Stopped before path placement',false,false);return;}
+                if(!validResult(q)){
+                    if(!prepared&&t.terrain&&trackLandError(q)){preparePortal(t,where,function(){queryPath(true);});return;}
+                    end('Query '+where+': '+errorText(q),false,true);return;
+                }
+                if(!safeStep(t,!prepared)){end('Site changed '+where,false,true);return;}
+                var cost=Math.max(0,q.cost||0);
+                if(!park.getFlag('noMoney')&&(typeof q.cost!=='number'||!isFinite(q.cost)||spent+cost>plan.budget||park.cash-cost<(plan.seedGate||plan.strategic?financeReserve(analyse()):PROFILES[state.profile].reserve))){end('Budget reserve at '+where,false,false);return;}
+                event(round,'EXECUTE','footpathplace '+where+' | '+quoteText(q));
+                context.executeAction('footpathplace',args,function(r){try{
+                    if(generation!==state.generation||ended)return;
+                    if(!validResult(r)){end('Execute '+where+': '+errorText(r),false,true);return;}
+                    state.actions++;state.built++;spent+=cost;
+                    var firstGate=index===0&&plan.seedGate,link=expansionLinkState(t,firstGate),record=null;
+                    // Store only the newly placed native path, not an arbitrary
+                    // same-height element. A query-success alone is not proof of a link.
+                    if(link.piece){recordPath(t.p,t.z,-1,link.piece);record=state.ownedPaths[key(t.p)+':'+t.z];record.expires=date.ticksElapsed+32000;created.push(record);}
+                    function verified(info){
+                        if(record&&plan.seedGate){record.foundation=true;delete record.expires;}
+                        if(record&&plan.strategic)record.district=true;
+                        if(t.sd===null&&flatPath(expansionLive(t.p),true,t.z))state.anchorCache[key(t.p)+':'+t.z]={x:t.p.x,y:t.p.y,z:t.z};
+                        portal=null;index++;event(round,'VERIFIED',where+' | '+index+'/'+route.length);
+                        if(!alive()){end('Stopped; connected prefix kept',false,false);return;}
+                        if(slicedRuntime)buildContinuation=step;else step();
+                    }
+                    function mismatch(info,why){
+                        event(round,'EDGE DETAIL',info.detail+(why?' | '+why:''));
+                        if(record)record.orphan=true;
+                        end('Edge mismatch '+where+' | '+info.detail+(why?' | '+why:''),false,true);
+                    }
+                    // If the geometry is right but the edge bits are missing, try
+                    // exactly once to reconnect the newly built piece using the
+                    // native same-material FootpathPlaceAction update. No direct
+                    // edge writes, no altering the preceding path's material.
+                    function canReconnect(info){
+                        var e=info.piece,es=expansionLive(t.p);
+                        return alive()&&record&&info.shape&&info.source&&info.seam&&e&&
+                            // Native sloped-path updates also clear walls on the
+                            // outward edge. Don't touch newly added scenery.
+                            (t.sd===null||!expansionWall(es,t.sd,t.z,t.z+48)&&!expansionWall(es,rev(t.sd),t.z,t.z+48))&&
+                            es.filter(function(q){return q.type==='footpath'&&q.baseZ===t.z;}).length===1&&
+                            (plan.materials.flags===2?e.object===plan.materials.object:e.surfaceObject===plan.materials.object&&e.railingsObject===plan.materials.railings);
+                    }
+                    function reconnect(){
+                        if(generation!==state.generation||ended)return;
+                        var info=expansionLinkState(t,firstGate);
+                        if(info.linked){verified(info);return;}
+                        if(!canReconnect(info)){mismatch(info,'native reconnect unsafe or unavailable');return;}
+                        event(round,'EDGE RETRY',info.detail);
+                        try{context.queryAction('footpathplace',args,function(rq){try{
+                            if(generation!==state.generation||ended)return;
+                            var now=expansionLinkState(t,firstGate);
+                            if(now.linked){verified(now);return;}
+                            if(!canReconnect(now)||!payable(rq,0)){mismatch(now,validResult(rq)?'reconnect stopped or budget reserve':errorText(rq));return;}
+                            context.executeAction('footpathplace',args,function(rr){try{
+                                if(generation!==state.generation||ended)return;
+                                var finalLink=expansionLinkState(t,firstGate);
+                                if(!validResult(rr)){mismatch(finalLink,errorText(rr));return;}
+                                state.actions++;spent+=Math.max(0,rq.cost||0);
+                                if(!finalLink.linked){mismatch(finalLink,'native retry did not connect');return;}
+                                event(round,'EDGE RECONNECTED',finalLink.detail);verified(finalLink);
+                            }catch(e){mismatch(expansionLinkState(t,firstGate),String(e));}});
+                        }catch(e){mismatch(expansionLinkState(t,firstGate),String(e));}});}catch(e){mismatch(expansionLinkState(t,firstGate),String(e));}
+                    }
+                    if(link.linked){verified(link);return;}
+                    if(!alive()){mismatch(link,'stopped before reconnect');return;}
+                    if(slicedRuntime)buildContinuation=reconnect;else reconnect();
+                }catch(e){end('Path verification '+where+': '+String(e),false,true);}});
+            }catch(e){end('Path query '+where+': '+String(e),false,true);}});
+            }
+            clearTrees();
+        }
+        try{step();}catch(e){end('Expansion error: '+String(e),false,false);}
     }
+
     // Site preparation: a virtual planning view first. Only the exact footprint and access tiles of a viable project are changed.
-    function terrainSafe(p){return ['guest','staff'].every(function(type){return !map.getAllEntities(type).some(function(e){return typeof e.x!=='number'||typeof e.y!=='number'||dist(p,{x:Math.floor(e.x/32),y:Math.floor(e.y/32)})<=1;});});}
+    function terrainSafe(p){if(planningWork){var w=planningWork;if(w.terrainTick!==w.started){w.terrainTick=w.started;w.terrainOccupied={};w.terrainUnknown=false;['guest','staff'].forEach(function(type){map.getAllEntities(type).forEach(function(e){if(typeof e.x!=='number'||typeof e.y!=='number'){w.terrainUnknown=true;return;}w.terrainOccupied[key({x:Math.floor(e.x/32),y:Math.floor(e.y/32)})]=true;});});}return !w.terrainUnknown&&!w.terrainOccupied[key(p)]&&!DIRS.some(function(_,d){return w.terrainOccupied[key(add(p,d))];});}return ['guest','staff'].every(function(type){return !map.getAllEntities(type).some(function(e){return typeof e.x!=='number'||typeof e.y!=='number'||dist(p,{x:Math.floor(e.x/32),y:Math.floor(e.y/32)})<=1;});});}
     // Native tunnel-transition recovery. Only a native land-specific rejection may trigger it.
     function mixedGroundError(r){var message=r?[r.errorTitle,r.errorMessage].filter(Boolean).join(' '):'';return /(?:partly|partially)\s+(?:above[\s\S]*below|below[\s\S]*above)|(?:gedeeltelijk|deels)[\s\S]*(?:boven[\s\S]*onder|onder[\s\S]*boven)[\s\S]*grond/i.test(message);}
     function trackLandError(r){var message=r?[r.errorTitle,r.errorMessage].filter(Boolean).join(' '):'';return mixedGroundError(r)||/raise\s+or\s+lower\s+(?:the\s+)?(?:land|ground)|lower\s+or\s+raise\s+(?:the\s+)?(?:land|ground)|verhoog\w*\s+of\s+verlaag|verlaag\w*\s+of\s+verhoog|(?:grond|terrein).*verhoog.*verlaag|(?:grond|terrein).*verlaag.*verhoog|(?:verhoog|verlaag).*(?:grond|terrein).*eerst/i.test(message);}
@@ -1071,11 +2243,11 @@
         return out.sort(function(a,b){return a.score-b.score;});
     }
     // Estimate mixed surface/underground pieces before committing a whole ride.
-    function trackTerrainRisk(design,origin,dir,z){var mixed=0,intersects=0;
-        design.steps.forEach(function(t){var above=false,below=false,hit=false;t.parts.forEach(function(f){var p=translated(origin,rotate(f,dir)),g=surface(elements(p.x,p.y)),h=z+f.z;if(!g)return;
+    function trackTerrainRisk(design,origin,dir,z){var w=workCell("risk:"+design.signature+":"+key(origin)+":"+dir+":"+z);if(w.mixed===undefined){w.mixed=0;w.intersects=0;}
+        for(var i=w.i||0;i<design.steps.length;i++){w.i=i;workCheck();var t=design.steps[i];var above=false,below=false,hit=false;t.parts.forEach(function(f){var p=translated(origin,rotate(f,dir)),g=surface(elements(p.x,p.y)),h=z+f.z;if(!g)return;
             if(h>=terrainTop(g))above=true;else below=true;
-            if(h<terrainTop(g)&&h+48>g.baseZ)hit=true;});if(above&&below)mixed++;else if(hit)intersects++;});
-        return mixed*12+Math.min(50,intersects*2);
+            if(h<terrainTop(g)&&h+48>g.baseZ)hit=true;});if(above&&below)w.mixed++;else if(hit)w.intersects++;w.i=i+1;}
+        return w.mixed*12+Math.min(50,w.intersects*2);
     }
     // Search a replacement for the unbuilt route only. Native placement and circuit verification still decide success.
     function alternateTrackRoute(site,z,kind,at,avoid,minJoin,wide){
@@ -1100,10 +2272,11 @@
             var out=JSON.parse(JSON.stringify(design)),foot={},list=[];out.steps=all;all.forEach(function(t){t.parts.forEach(function(f){var k=key(f),v=foot[k];if(!v){v=foot[k]={x:f.x,y:f.y,z:f.z,ds:[]};list.push(v);}v.z=Math.min(v.z,f.z);if(t.type===1&&f.z===0)v.ds=[(t.dir+1)%4,(t.dir+3)%4];});});
             out.foot=list;out.height=Math.max.apply(null,list.map(function(f){return f.z;}));out.inversions=all.filter(function(t){return inversionPiece(t.type);}).length;out.banked=all.filter(function(t){return [22,23,44,45].indexOf(t.type)>=0;}).length;out.signature=trackSignature(kind.type,all);if(out.library){out.libraryName=out.libraryName+' (adapted)';out.adapted=true;}out.decor=[];delete out.metrics;delete out.physics;if(kind.advanced)out.physics=coasterPhysics(out);return out;
         }
-        var frontier=[init],visits=0,best=null,bestScore=-Infinity;for(var depth=0;depth<(wide?12:6)&&frontier.length;depth++){var candidates=[],seen={};for(var a=0;a<frontier.length;a++)for(var b=0;b<macros.length;b++){if(++visits>(wide?6500:2200))return best;var cur=frontier[a],n=nextTrack(cur,macros[b]);if(!n||n.steps.length>(wide?90:32)||!n.foot.slice(cur.foot.length).every(partOK))continue;
-            for(var g=0;g<goals.length;g++){var result=join(n,goals[g]);if(result){if(!wide)return result;var mm=designMetrics(result),rank=mm.complexity*2+characterScore(trackProfile(kind.type),mm,result.steps)-n.steps.length*.35-(result.physics?result.physics.fastFlat*8:0);if(rank>bestScore){bestScore=rank;best=result;}}}
-            var score=Math.min.apply(null,goals.map(function(g){return distance(n,g);}))+n.steps.length*.12-(wide?Math.min(12,n.value)*.12:0),keyN=n.x+','+n.y+':'+n.d+':'+n.h+':'+n.steps.slice(-2).map(function(t){return t.type;}).join(',');if(seen[keyN]!==undefined&&seen[keyN]<=score)continue;seen[keyN]=score;candidates.push({n:n,score:score});}
-            candidates.sort(function(a,b){return a.score-b.score;});frontier=candidates.slice(0,wide?24:18).map(function(c){return c.n;});if(best&&depth>=4)return best;}
+        var rw=workCell("reroute:"+at+":"+minJoin+":"+!!wide),frontier=rw.frontier||(rw.frontier=[init]),visits=rw.visits||0,best=rw.best||null,bestScore=rw.bestScore===undefined?-Infinity:rw.bestScore;
+        for(var depth=rw.depth||0;depth<(wide?12:6)&&frontier.length;depth++){rw.depth=depth;var candidates=rw.candidates||(rw.candidates=[]),seen=rw.seen||(rw.seen={});for(var a=rw.a||0;a<frontier.length;a++){for(var b=rw.b||0;b<macros.length;b++){rw.a=a;rw.b=b;workCheck();rw.b=b+1;rw.visits=++visits;if(visits>(wide?6500:2200))return best;var cur=frontier[a],n=nextTrack(cur,macros[b]);if(!n||n.steps.length>(wide?90:32)||!n.foot.slice(cur.foot.length).every(partOK))continue;
+            for(var g=0;g<goals.length;g++){var result=join(n,goals[g]);if(result){if(!wide)return result;var mm=designMetrics(result),rank=mm.complexity*2+characterScore(trackProfile(kind.type),mm,result.steps)-n.steps.length*.35-(result.physics?result.physics.fastFlat*8:0);if(rank>bestScore){rw.bestScore=bestScore=rank;rw.best=best=result;}}}
+            var score=Math.min.apply(null,goals.map(function(g){return distance(n,g);}))+n.steps.length*.12-(wide?Math.min(12,n.value)*.12:0),keyN=n.x+','+n.y+':'+n.d+':'+n.h+':'+n.steps.slice(-2).map(function(t){return t.type;}).join(',');if(seen[keyN]!==undefined&&seen[keyN]<=score)continue;seen[keyN]=score;candidates.push({n:n,score:score});}rw.a=a+1;rw.b=0;}
+            candidates.sort(function(a,b){return a.score-b.score;});rw.frontier=frontier=candidates.slice(0,wide?24:18).map(function(c){return c.n;});rw.candidates=[];rw.seen={};rw.a=rw.b=0;rw.depth=depth+1;if(best&&depth>=4)return best;}
         return best;
     }
     var LAUNCH_MODE=35, PASSTHROUGH_MODE=3, REVERSE_MODE=2;
@@ -1167,7 +2340,7 @@
     }
     function prepTile(p,z,trees){var es=elements(p.x,p.y),g=surface(es);if(!inside(p.x,p.y)||!g||!g.hasOwnership||g.waterHeight||g.parkFences||Math.abs(g.baseZ-z)>16||g.slope&16)return null;
         var changes=[],needsLand=g.baseZ!==z||g.slope!==0;if(needsLand&&park.getFlag('forbidLandscapeChanges'))return null;if(es.length>1&&park.getFlag('forbidTreeRemoval'))return null;
-        if(es.some(function(e){return e.type!=='surface'&&(e.type!=='small_scenery'||!trees[e.object]||e.isGhost||typeof e.quadrant!=='number'||typeof e.baseZ!=='number');}))return null;
+        if(es.some(function(e){return e.type!=='surface'&&(e.type!=='small_scenery'||!trees(e.object)||e.isGhost||typeof e.quadrant!=='number'||typeof e.baseZ!=='number');}))return null;
         if(es.length===1&&!needsLand)return null;
         // Never modify ground next to a ride, entrance, or existing scenery with unknown identity.
         for(var d=0;d<4;d++){var q=add(p,d);if(elements(q.x,q.y).some(function(e){return e.type==='track'||e.type==='entrance'||e.type==='wall'||e.type==='large_scenery';}))return null;}
@@ -1176,46 +2349,215 @@
         if(needsLand)changes.push({action:'landsetheight',args:{x:p.x*32,y:p.y*32,height:z/8,style:0},p:p,oldZ:g.baseZ,oldSlope:g.slope});
         return {steps:changes,ground:{type:'surface',hasOwnership:true,slope:0,waterHeight:0,parkFences:0,baseZ:z}};
     }
-    function preparationPlan(available,roots,profile,budget){var trees={};objects('small_scenery').forEach(function(o){if(o&&/tree|pine|oak|birch|spruce|fir tree|beech|willow|poplar|maple/i.test(String(o.name||'')+' '+String(o.identifier||'')))trees[o.index]=true;});
-        var best=null,considered=0,maxChanges=state.profile===2?24:12;
-        for(var i=0;i<Math.min(roots.length,3);i++){var root=roots[i],a=flatPath(elements(root.x,root.y));if(!a)continue;var saved={},proposed={};
-            try{for(var x=root.x-8;x<=root.x+8;x++)for(var y=root.y-8;y<=root.y+8;y++){var p={x:x,y:y},k=key(p),candidate=prepTile(p,a.z,trees);if(candidate){saved[k]=elements(x,y);proposed[k]=candidate;}}
-                if(!Object.keys(proposed).length)continue;considered+=Object.keys(proposed).length;Object.keys(proposed).forEach(function(k){tileCache[k]=[proposed[k].ground];});connectionCache={};
+    function preparationPlan(available,roots,profile,budget){
+        // Only inspect scenery actually encountered in the proposed footprint, and
+        // remember the result across work slices. Do not enumerate thousands of
+        // loaded scenery objects again on every resumed terrain calculation.
+        var tm=workCell('prep-tree-identities'),treeCache=tm.ids||(tm.ids={});
+        function isTree(o){return !!(o&&/tree|pine|oak|birch|spruce|fir tree|beech|willow|poplar|maple/i.test(String(o.name||'')+' '+String(o.identifier||'')));}
+        function trees(id){if(Object.prototype.hasOwnProperty.call(treeCache,id))return treeCache[id];var result=false;
+            try{if(typeof objectManager!=='undefined'&&typeof objectManager.getObject==='function')result=isTree(objectManager.getObject('small_scenery',id));else {if(!tm.fallback){tm.fallback={};objects('small_scenery').forEach(function(o){if(isTree(o))tm.fallback[o.index]=true;});}result=!!tm.fallback[id];}}catch(e){}
+            treeCache[id]=result;return result;}
+
+        var pw=workCell("prep-main"),best=pw.best||null,considered=0,maxChanges=state.profile===2?24:12;
+        for(var i=0;i<Math.min(roots.length,3);i++){var root=roots[i],a=flatPath(elements(root.x,root.y));if(!a)continue;var saved={},rw=workCell("prep:"+key(root)+":"+a.z),proposed=rw.proposed||(rw.proposed={}),oldPrefix=planningWork&&planningWork.prefix;
+            try{for(var q=rw.at||0;q<289;q++){rw.at=q;workCheck();var x=root.x-8+Math.floor(q/17),y=root.y-8+q%17,p={x:x,y:y},k=key(p),candidate=prepTile(p,a.z,trees);if(candidate)proposed[k]=candidate;rw.at=q+1;}
+                if(planningWork)planningWork.prefix="prep:"+key(root)+":"+a.z+":";
+                if(!Object.keys(proposed).length)continue;considered+=Object.keys(proposed).length;Object.keys(proposed).forEach(function(k){var xy=k.split(",");saved[k]=elements(+xy[0],+xy[1]);tileCache[k]=[proposed[k].ground];});connectionCache=rw.connections||(rw.connections={});
                 // A bounded shortlist; do not clear a site for a ride unless its entire plan fits.
                 for(var j=0;j<Math.min(available.length,6);j++){var item=available[j];if(item.kind.flat&&(!materials(a)||!objects('station').some(function(o){return !!o;})))continue;activeDesign=item.design||null;
                     for(var d=0;d<4;d++){var ss=sites(item.kind,root,d,a,profile,root,[]);for(var n=0;n<ss.length;n++){var site=ss[n],used={},steps=[];site.footprint.concat(site.paths.map(function(t){return t.p;}),site.en?[site.en,site.ex]:[]).forEach(function(t){var k=key(t);if(!used[k]&&proposed[k]){used[k]=true;steps=steps.concat(proposed[k].steps);}});
                             if(!steps.length||steps.length>maxChanges||budget<estimate(item.kind,item.design)+site.paths.length*120+steps.length*500)continue;
                             var id=item.kind.type+':'+key(site.origin)+':'+site.dir;if(state.prepBlocked[id]>state.cycles||importSiteBlocked(item.kind,item.design,site,a.z))continue;var score=item.score-steps.length*2;
-                            if(!best||compareBuild({priority:item.priority,score:Math.min(99,score)},best)<0)best={preparation:true,steps:steps,key:id,budget:budget,priority:item.priority,score:Math.min(99,score),label:'Prepare site for '+item.kind.name+' ('+key(site.origin)+')'};
+                            if(!best||compareBuild({priority:item.priority,score:Math.min(99,score)},best)<0)best={preparation:true,steps:steps,key:id,budget:budget,priority:item.priority,score:Math.min(99,score),landing:{p:{x:root.x,y:root.y,z:a.z},until:state.cycles+3},label:'Prepare site for '+item.kind.name+' ('+key(site.origin)+')'};pw.best=best;
                     }}
                 }
-            }finally{Object.keys(saved).forEach(function(k){tileCache[k]=saved[k];});activeDesign=null;connectionCache={};}
+            }finally{Object.keys(saved).forEach(function(k){tileCache[k]=saved[k];});activeDesign=null;connectionCache={};if(planningWork)planningWork.prefix=oldPrefix;}
         }
         if(best)state.trace.unshift('Site preparation: '+best.steps.length+' targeted land/tree actions for a viable project');else if(considered)state.trace.push('Site preparation: '+considered+' possible tiles, no affordable complete project');return best;
     }
-    function runPreparation(plan){var round=latestRound(),epoch=state.epoch,generation=state.generation,index=0,spent=0,quoted=0;state.busy=true;outcome(round,'Preparing land');event(round,'PLAN',plan.label);
+    function runPreparation(plan){resetCorridor();var round=latestRound(),epoch=state.epoch,generation=state.generation,index=0,spent=0,quoted=0;state.busy=true;outcome(round,'Preparing land');event(round,'PLAN',plan.label);
         function alive(){return epoch===state.epoch&&generation===state.generation&&state.running&&supported()&&!context.paused;}
         function end(msg,ok){if(generation!==state.generation)return;state.decision=msg;event(round,ok?'OK':'FAILED',msg);outcome(round,ok?'Completed':'Preparation interrupted');if(!ok)state.prepBlocked[plan.key]=state.cycles+8;finish();log(msg);}
         function safe(t){var es=elements(t.p.x,t.p.y),g=surface(es);if(!g||!g.hasOwnership||g.parkFences||g.waterHeight||g.baseZ!==t.oldZ||g.slope!==t.oldSlope||!terrainSafe(t.p))return false;
             for(var d=0;d<4;d++){var q=add(t.p,d);if(elements(q.x,q.y).some(function(e){return e.type==='track'||e.type==='entrance'||e.type==='wall'||e.type==='large_scenery';}))return false;}
             if(t.action==='landsetheight')return !park.getFlag('forbidLandscapeChanges')&&es.length===1;if(park.getFlag('forbidTreeRemoval'))return false;return es.some(function(e){return e.type==='small_scenery'&&!e.isGhost&&e.object===t.args.object&&e.quadrant===t.args.quadrant&&e.baseZ===t.args.z;})&&es.every(function(e){return e.type==='surface'||e.type==='small_scenery';});}
         function costOK(q,total){return validResult(q)&&(park.getFlag('noMoney')||(typeof q.cost==='number'&&isFinite(q.cost)&&total<=plan.budget&&park.cash-total>=PROFILES[state.profile].reserve));}
-        function step(){if(!alive()){end('Preparation stopped; completed changes retained',false);return;}if(index===plan.steps.length){end('Done: '+plan.label,true);return;}var t=plan.steps[index];if(!safe(t)){end('Preparation site changed '+key(t.p),false);return;}
+        function step(){if(!alive()){end('Preparation stopped; completed changes retained',false);return;}if(index===plan.steps.length){if(plan.landing)state.landing=plan.landing;end('Done: '+plan.label,true);return;}var t=plan.steps[index];if(!safe(t)){end('Preparation site changed '+key(t.p),false);return;}
             context.queryAction(t.action,t.args,function(q){try{var cost=Math.max(0,q&&q.cost||0);if(!alive()||!safe(t)||!costOK(q,spent+cost)){end('Preparation rejected: '+t.action+' '+errorText(q),false);return;}
                 event(round,'EXECUTE',t.action+' at '+key(t.p)+' | '+quoteText(q));context.executeAction(t.action,t.args,function(r){try{if(generation!==state.generation)return;if(!validResult(r)){end('Preparation execution rejected: '+errorText(r),false);return;}
                     var es=elements(t.p.x,t.p.y),g=surface(es),ok=t.action==='landsetheight'?g&&g.baseZ===t.args.height*8&&g.slope===0:!es.some(function(e){return e.type==='small_scenery'&&e.object===t.args.object&&e.quadrant===t.args.quadrant&&e.baseZ===t.args.z;});
-                    if(!ok){end('Preparation verification failed '+key(t.p),false);return;}state.actions++;spent+=cost;index++;step();}catch(e){end('Preparation error: '+String(e),false);}});}catch(e){end('Preparation error: '+String(e),false);}});}
+                    if(!ok){end('Preparation verification failed '+key(t.p),false);return;}state.actions++;spent+=cost;index++;if(slicedRuntime)buildContinuation=step;else step();}catch(e){end('Preparation error: '+String(e),false);}});}catch(e){end('Preparation error: '+String(e),false);}});}
         // Quote every independent tile before making changes; on tiles containing trees, native land quote may be rejected before clearance. In that case do not start.
-        function preflight(i){if(!alive()){end('Preparation stopped',false);return;}if(i===plan.steps.length){step();return;}var t=plan.steps[i];context.queryAction(t.action,t.args,function(q){try{var cost=Math.max(0,q&&q.cost||0);quoted+=cost;if(!alive()||!costOK(q,quoted)){end('Preparation preflight rejected: '+t.action+' '+errorText(q),false);return;}preflight(i+1);}catch(e){end('Preparation error: '+String(e),false);}});}
+        function preflight(i){if(!alive()){end('Preparation stopped',false);return;}if(i===plan.steps.length){step();return;}var t=plan.steps[i];context.queryAction(t.action,t.args,function(q){try{var cost=Math.max(0,q&&q.cost||0);quoted+=cost;if(!alive()||!costOK(q,quoted)){end('Preparation preflight rejected: '+t.action+' '+errorText(q),false);return;}if(slicedRuntime)buildContinuation=function(){preflight(i+1);};else preflight(i+1);}catch(e){end('Preparation error: '+String(e),false);}});}
         try{preflight(0);}catch(e){end('Preparation error: '+String(e),false);}
+    }
+    // Project-led park boundary expansion. Existing owned land and ordinary path/
+    // terrain expansion always get first refusal. This planner never writes the map.
+    function landScarcity(roots){
+        var w=workCell('land-scarcity'),seen=w.seen||(w.seen={}),owned=w.owned||0,free=w.free||0;
+        var sample=roots.slice(0,6);
+        for(var i=w.i||0;i<sample.length;i++){
+            for(var j=w.j||0;j<49;j++){
+                w.i=i;w.j=j;workCheck();var root=sample[i],p={x:root.x+(Math.floor(j/7)-3)*2,y:root.y+(j%7-3)*2},k=key(p);
+                if(!seen[k]){seen[k]=true;var es=rawElements(p.x,p.y),g=surface(es);
+                    if(g&&g.hasOwnership){owned++;if(g.waterHeight>0?districtSpace(p,Math.max(root.z,Math.ceil((g.waterHeight+8)/16)*16)):Math.abs(g.baseZ-root.z)<=32&&es.every(function(e){return e.type==='surface'||e.type==='small_scenery'&&!park.getFlag('forbidTreeRemoval');}))free++;}
+                }w.owned=owned;w.free=free;w.j=j+1;
+            }w.j=0;w.i=i+1;
+        }
+        // Count potentially clearable scenery as room, rather than buying more land just because trees exist.
+        return {owned:owned,free:free,scarce:owned>=3&&free/owned<=.35};
+    }
+    function otherOwnedRoom(){
+        var w=workCell('land-other-room'),zones=w.zones||(w.zones=Object.keys(globalZones).map(function(k){return globalZones[k];}).filter(function(a){return a.height!=='underground'&&a.room>=48;}).sort(function(a,b){return b.room-a.room;}).slice(0,3));
+        for(var i=w.i||0;i<zones.length;i++){var a=zones[i],free=w.free||0;w.i=i;
+            for(var j=w.j||0;j<25;j++){w.j=j;workCheck();var p={x:a.p.x+(Math.floor(j/5)-2)*2,y:a.p.y+(j%5-2)*2},es=rawElements(p.x,p.y),g=surface(es);if(g&&g.hasOwnership&&(districtSpace(p,a.z)||!g.waterHeight&&Math.abs(g.baseZ-a.z)<=32&&es.every(function(e){return e.type==='surface'||e.type==='small_scenery'&&!park.getFlag('forbidTreeRemoval');})))free++;w.free=free;w.j=j+1;}
+            if(free>=18)return true;
+            w.i=i+1;w.j=w.free=0;
+        }return false;
+    }
+    function landCosts(setting){return setting===0?park.landPrice:park.constructionRightsPrice;}
+    function landStepArgs(t){return {x1:t.p.x*32,y1:t.p.y*32,x2:t.p.x*32,y2:t.p.y*32,setting:t.setting};}
+    function landQuoteLimit(budget,buildCost,profile){return Math.max(0,Math.min(budget*[.2,.3,.4][profile],budget-buildCost));}
+    function purchaseFootprint(item,site,z,scope){
+        var w=workCell('land-footprint:'+scope),points=w.points||(w.points={}),invalid=false;
+        if(w.done)return w.value;
+        function note(p,h,full){
+            var g=surface(rawElements(p.x,p.y));if(!g){invalid=true;return;}
+            if(g.hasOwnership||!full&&rightsTrackVolume(g,h))return;
+            var setting=previewSetting(p,g);
+            if(setting<0||setting===1&&(full||h<terrainTop(g)+32||g.waterHeight&&h<=g.waterHeight)){invalid=true;return;}
+            points[key(p)]={p:{x:p.x,y:p.y},setting:setting};
+        }
+        if(!w.access){site.paths.forEach(function(t){note(t.p,z,true);});
+            if(site.en){note(site.en,z,true);note(site.ex,z,true);}
+            (site.portals||[]).forEach(function(t){note(t.en,z,true);note(t.ex,z,true);});
+            if(!item.kind.tracked)site.footprint.forEach(function(p){note(p,z,true);});
+            if(invalid){w.done=true;return w.value=null;}w.access=true;
+        }
+        if(item.design){for(var i=w.i||0;i<item.design.steps.length;i++){
+            w.i=i;workCheck();var t=item.design.steps[i];stepParts(site,t).forEach(function(f){note(f.p,z+f.z,stationPiece(t.type));});
+            if(invalid){w.done=true;return w.value=null;}w.i=i+1;
+        }}
+        var list=Object.keys(points).map(function(k){return points[k];});
+        // Land acquisitions must connect to the existing park by edge-adjacent
+        // land. No disconnected speculative islands; rights can follow elevated track.
+        var connectedLand={},queue=[];
+        list.forEach(function(t){if(t.setting===0&&DIRS.some(function(_,d){var q=add(t.p,d),g=surface(rawElements(q.x,q.y));return g&&g.hasOwnership;})){connectedLand[key(t.p)]=true;queue.push(t.p);}});
+        for(var j=0;j<queue.length;j++)for(var d=0;d<4;d++){var q=add(queue[j],d),k=key(q);if(!connectedLand[k]&&points[k]&&points[k].setting===0){connectedLand[k]=true;queue.push(q);}}
+        if(list.some(function(t){return t.setting===0&&!connectedLand[key(t.p)];})){w.done=true;return w.value=null;}
+        w.done=true;return w.value=list;
+    }
+    function landPurchasePlan(available,roots,profile,budget,s){
+        if(!state.landExpansion||!autoBuild()||!s.openRides||!quota(s.month,state.profile).allowed||state.lastLandMonth===s.month||date.ticksElapsed<state.landRetryUntil||state.spaceMisses<[4,3,2][state.profile]||!roots.length)return null;
+        var scarcity=landScarcity(roots);
+        if(!scarcity.scarce){state.trace.unshift('Land purchase held: '+scarcity.free+'/'+scarcity.owned+' sampled owned tiles potentially usable');return null;}
+        if(otherOwnedRoom()){state.trace.unshift('Land purchase held: known roomy owned zone; retry path expansion');return null;}
+        // An actual ride, not a random stall or an empty speculative plot.
+        var w=workCell('land-search'),items=w.items||(w.items=available.filter(function(a){return a.kind.flat&&estimate(a.kind,a.design)<=budget;}).sort(compareBuild).slice(0,4)),
+            candidates=w.roots||(w.roots=roots.slice(0,6)),radius=[8,10,12][state.profile],max=[16,32,64][state.profile],oldPrefix=planningWork&&planningWork.prefix;
+        if(!items.length)return null;
+        for(var i=w.i||0;i<candidates.length;i++){
+            w.i=i;var root=candidates[i],a=flatPath(rawElements(root.x,root.y),true,root.z);
+            if(!a){w.i=i+1;w.j=w.t=w.n=0;continue;}
+            // Cheap bounded check that purchasable land actually exists nearby.
+            var rw=workCell('land-root:'+i);
+            if(rw.sale===undefined){for(var q=rw.q||0;q<(radius*2+1)*(radius*2+1);q++){rw.q=q;workCheck();var p={x:root.x-radius+Math.floor(q/(radius*2+1)),y:root.y-radius+q%(radius*2+1)};if(saleSetting(surface(rawElements(p.x,p.y)))>=0){rw.sale=true;break;}rw.q=q+1;}if(rw.sale===undefined)rw.sale=false;}
+            if(!rw.sale){w.i=i+1;w.j=w.t=w.n=0;continue;}
+            landPreview={x:root.x,y:root.y,radius:radius};
+            try{
+                if(planningWork)planningWork.prefix='land-root:'+i+':';
+                connectionCache=rw.connections||(rw.connections={});
+                var tasks=rw.tasks||(rw.tasks=siteTasks(root,a,profile,true,true));
+                for(var j=w.j||0;j<items.length;j++){
+                    var item=items[j];w.j=j;activeDesign=item.design||null;
+                    for(var ti=w.t||0;ti<tasks.length;ti++){
+                        w.t=ti;var task=tasks[ti],ss=sites(item.kind,task.anchor,task.d,a,profile,root,task.trunk);
+                        for(var n=w.n||0;n<ss.length;n++){
+                            w.n=n;var site=ss[n],id=item.kind.type+':'+key(site.origin)+':'+site.dir+':'+a.z;
+                            if(item.design&&importSiteBlocked(item.kind,item.design,site,a.z)||item.design&&item.design.nativeImport&&accessConflict(site,a.z)){w.n=n+1;continue;}
+                            var lots=purchaseFootprint(item,site,a.z,j+':'+ti+':'+n);
+                            if(!lots||!lots.length||lots.length>max){w.n=n+1;continue;}
+                            var costs=lots.map(function(t){return s.noMoney?0:landCosts(t.setting);});
+                            if(costs.some(function(c){return !Number.isSafeInteger(c)||c<0;})){w.n=n+1;continue;}
+                            var cost=costs.reduce(function(a,b){return a+b;},0),buildCost=Math.ceil(1.15*(estimate(item.kind,item.design)+site.paths.length*120+(site.portals||[site]).length*400)),limit=landQuoteLimit(budget,buildCost,state.profile);
+                            if(cost>limit||budget<buildCost){w.n=n+1;continue;}
+                            var lands=lots.filter(function(t){return t.setting===0;}).length,rights=lots.length-lands;
+                            // All purchased tiles belong to this exact connected project. Reserve
+                            // the attraction next, rather than spending again on another plot.
+                            site.design=item.design||null;
+                            state.trace.unshift('Land: '+scarcity.free+'/'+scarcity.owned+' sampled owned room | '+lands+' land + '+rights+' rights | est '+money(cost)+' | reserve ride '+money(buildCost));
+                            return {landPurchase:true,steps:lots,buildCost:buildCost,budget:budget,landLimit:limit,month:s.month,priority:item.priority,score:Math.min(190,item.score),label:'Buy '+lands+' land / '+rights+' rights for '+item.kind.name+' ('+key(site.origin)+')',project:{item:item,site:site,z:a.z,route:[],profile:state.profile,cashOnly:true}};
+                        }w.n=0;w.t=ti+1;
+                    }w.t=0;w.j=j+1;
+                }
+            }finally{landPreview=null;activeDesign=null;connectionCache={};if(planningWork)planningWork.prefix=oldPrefix;}
+            w.i=i+1;w.j=w.t=w.n=0;
+        }
+        state.trace.unshift('Land expansion: insufficient owned room, but no affordable connected purchasable project in bounded search');return null;
+    }
+    function runLandPurchase(plan){
+        resetCorridor();
+        var round=latestRound(),epoch=state.epoch,generation=state.generation,index=0,spent=0,quotes=[],ended=false,purchased=0;
+        state.busy=true;outcome(round,'Buying park land');event(round,'PLAN',plan.label);
+        function alive(){return epoch===state.epoch&&generation===state.generation&&state.running&&supported()&&!context.paused&&autoBuild()&&state.landExpansion&&date.monthsElapsed===plan.month&&quota(plan.month,state.profile).allowed;}
+        function end(ok,msg){
+            if(ended||generation!==state.generation)return;ended=true;state.landRetryUntil=date.ticksElapsed+800;
+            if(purchased){state.lastLandMonth=plan.month;if(!ok)state.alternativeChecks={};state.spaceMisses=0;globalZones={};}
+            if(ok&&plan.project){state.expansionProject=plan.project;state.landing={p:plan.project.site.anchor,until:state.cycles+5};}
+            state.decision=msg;event(round,ok?'LAND VERIFIED':'LAND STOPPED',msg+' | '+purchased+'/'+plan.steps.length+' acquired | '+money(spent));outcome(round,ok?'Completed':'Land purchase interrupted');finish();log(msg);
+        }
+        function eligible(t){return inside(t.p.x,t.p.y)&&saleSetting(surface(rawElements(t.p.x,t.p.y)))===t.setting;}
+        function quotedCost(q){return validResult(q)&&(park.getFlag('noMoney')||Number.isSafeInteger(q.cost)&&q.cost>=0)?(park.getFlag('noMoney')?0:q.cost):null;}
+        function permitted(total,remaining){
+            var f=financeSnapshot();
+            return alive()&&(f.noMoney||total<=plan.landLimit&&total+plan.buildCost<=plan.budget&&remaining+plan.buildCost<=projectBudget(f)&&f.cash-remaining-plan.buildCost>=financeReserve(f));
+        }
+        function later(fn){if(slicedRuntime)buildContinuation=fn;else fn();}
+        function advanceQuote(i){
+            if(!alive()){end(false,'Land purchase stopped before execution');return;}
+            if(i===plan.steps.length){if(!permitted(quotes.reduce(function(a,b){return a+b;},0),quotes.reduce(function(a,b){return a+b;},0))){end(false,'Land and ride budget no longer affordable');return;}step();return;}
+            var t=plan.steps[i];if(!eligible(t)){end(false,'Land no longer for sale '+key(t.p));return;}
+            try{context.queryAction('landbuyrights',landStepArgs(t),function(q){try{
+                if(!alive()||!eligible(t)){end(false,'Land sale or park changed');return;}
+                var c=quotedCost(q);if(c===null){end(false,'Land preflight rejected '+key(t.p)+': '+errorText(q));return;}
+                quotes[i]=c;var total=quotes.reduce(function(a,b){return a+b;},0);
+                if(!permitted(total,total)){end(false,'Native land quote exceeds cash budget');return;}
+                later(function(){advanceQuote(i+1);});
+            }catch(e){end(false,'Land quote error: '+String(e));}});}catch(e){end(false,'Land action unavailable: '+String(e));}
+        }
+        function step(){
+            if(!alive()){end(false,'Land purchase stopped; completed purchases retained');return;}
+            if(index===plan.steps.length){end(true,'Done: '+plan.label);return;}
+            var t=plan.steps[index],args=landStepArgs(t);
+            if(!eligible(t)){end(false,'Land sale changed '+key(t.p));return;}
+            try{context.queryAction('landbuyrights',args,function(q){try{
+                var cost=quotedCost(q),remaining=cost===null?Infinity:cost+quotes.slice(index+1).reduce(function(a,b){return a+b;},0);
+                if(cost===null||!eligible(t)||!permitted(spent+remaining,remaining)){end(false,'Land quote rejected or budget changed '+key(t.p));return;}
+                event(round,'LAND EXECUTE',(t.setting===0?'Land ':'Rights ')+key(t.p)+' | '+money(cost));
+                context.executeAction('landbuyrights',args,function(r){try{
+                    if(generation!==state.generation)return;
+                    if(!validResult(r)){end(false,'Land execution rejected '+key(t.p)+': '+errorText(r));return;}
+                    var g=surface(rawElements(t.p.x,t.p.y)),ok=g&&(t.setting===0?g.hasOwnership:g.hasConstructionRights);
+                    if(!ok){end(false,'Native land ownership not verified '+key(t.p));return;}
+                    purchased++;spent+=!park.getFlag('noMoney')&&Number.isSafeInteger(r.cost)&&r.cost>=0?r.cost:cost;index++;state.actions++;state.lastLandMonth=plan.month;if(purchased===1)persistPark();later(step);
+                }catch(e){end(false,'Land verification error: '+String(e));}});
+            }catch(e){end(false,'Land execution error: '+String(e));}});}catch(e){end(false,'Land query unavailable: '+String(e));}
+        }
+        advanceQuote(0);
     }
     function designStats(type,design){return state.designs[type+':'+design.signature]||{n:0,sum:0,fail:0};}
     function learn(type,design,score,failed,ride){if(!design)return;var k=type+':'+design.signature,v=designStats(type,design);v.n++;v.sum+=score;if(failed)v.fail++;if(ride&&typeof ride.maxLateralGs==='number'&&isFinite(ride.maxLateralGs)){var g=Math.abs(ride.maxLateralGs);v.lateral=g;if(v.lateral>1.8)state.bankFeedback[type]=true;}if(ride){var f=state.physicsFeedback[type]||(state.physicsFeedback[type]={});if(typeof ride.maxPositiveVerticalGs==='number'&&isFinite(ride.maxPositiveVerticalGs)){v.vertical=ride.maxPositiveVerticalGs;f.highVertical=v.vertical>4.5;}if(typeof ride.maxNegativeVerticalGs==='number'&&isFinite(ride.maxNegativeVerticalGs))v.negative=ride.maxNegativeVerticalGs;if(typeof ride.maxSpeed==='number'&&isFinite(ride.maxSpeed))v.speed=ride.maxSpeed;if(typeof ride.totalAirTime==='number'&&isFinite(ride.totalAirTime)){v.airtime=ride.totalAirTime;f.lowAir=([52,68,91,92].indexOf(type)>=0)&&v.airtime<1;}}state.designs[k]=v;}
     function goalMatch(d,g){if(!g)return true;var n=d.inversions||0,old=g.inversions||0;if(g.direction==='higher')return g.severe?d.hill>=Math.min(state.profile===2?28:10,g.hill+2)||d.hill>=g.hill&&n>old:d.hill>g.hill||n>old;if(g.direction==='lower')return n<old||(n===old&&d.hill<g.hill);return true;}
-    function designOptions(kind,budget){var out=[],p=state.profile,goal=state.designGoals[kind.type],duplicateCount=0,similarCount=0,failedCount=0,energyRejects=0,cooling=0;
-        function consider(d){if(!d||estimate(kind,d)>budget)return;if(importTrackBlocked(kind,d)){cooling++;return;}if(kind.advanced&&kind.cat==='rollercoaster'&&!d.library)d=optimizeLifts(d);
+    function designOptions(kind,budget){var out=[],gentle=guestPreference().gentle,p=gentle?0:state.profile,goal=state.designGoals[kind.type],duplicateCount=0,similarCount=0,failedCount=0,energyRejects=0,cooling=0;
+        var considerIndex=0;
+        function consider(d){if(!planningWork){considerRaw(d);return;}var i=considerIndex++,w=workCell('consider:'+kind.type+':'+i);
+            if(!w.done){var old=out.length,counts=[duplicateCount,similarCount,failedCount,energyRejects,cooling];considerRaw(d);w.delta=[duplicateCount-counts[0],similarCount-counts[1],failedCount-counts[2],energyRejects-counts[3],cooling-counts[4]];w.result=out.slice(old);w.done=true;}
+            else {duplicateCount+=w.delta[0];similarCount+=w.delta[1];failedCount+=w.delta[2];energyRejects+=w.delta[3];cooling+=w.delta[4];out=out.concat(w.result);}}
+        function rankedCircuit(){var args=Array.prototype.slice.call(arguments);return workOnce('candidate:'+kind.type+':'+args.join(','),function(){return circuit.apply(null,args);});}
+        function considerRaw(d){if(!d||estimate(kind,d)>budget)return;if(gentle&&kind.cat==='rollercoaster'&&(d.inversions>0||d.hill>4||d.openTrack))return;if(importTrackBlocked(kind,d)){cooling++;return;}if(kind.advanced&&kind.cat==='rollercoaster'&&!d.library)d=optimizeLifts(d);
             if(!d.library&&kind.cat==='rollercoaster'&&(p===2||d.steps.some(function(t){return inversionPiece(t.type);} ))){var ph=coasterPhysics(d),range=coasterHeightRange(kind.type);if(!ph.ok||p===2&&ph.drop<(range[0]*16+16)*.09375){energyRejects++;return;}d.physics=ph;}
-            var m=designStats(kind.type,d);if(kind.advanced){var match=compareLayouts(kind.type,d,layoutMetrics(d));if(match.exact){duplicateCount++;return;}if(m.fail>0){failedCount++;return;}if(p===2&&match.near){similarCount++;return;}}var avg=m.n?m.sum/m.n:55;
+            var m=designStats(kind.type,d);if(kind.advanced||flexibleTrack(kind)){var match=compareLayouts(kind.type,d,layoutMetrics(d));if(match.exact){duplicateCount++;return;}if(m.fail>0){failedCount++;return;}if(p===2&&match.near){similarCount++;return;}}var avg=m.n?m.sum/m.n:55;
             var score=avg+18/Math.sqrt(m.n+1)-m.fail*8+(p-1)*d.steps.length*.35-(p===0?d.steps.length*.4:0)+(d.form?8:0);
             if(kind.advanced){var desired=goal&&goal.direction==='higher'?Math.min(p===2?28:10,goal.hill+2):d.special?(p===2?8:7):p===2&&kind.cat==='rollercoaster'?coasterHeightRange(kind.type)[0]+3:d.free&&p===2?8:p===0?1:2;score-=Math.abs(d.hill-desired)*12;if(d.special)score+=(p===2?30:p===1?12:-15)+Math.min(d.inversions||0,2)*2;if(goal)score+=goalMatch(d,goal)?(goal.severe?180:65):(goal.severe?-180:-35);}
             if(d.free){var physics=state.physicsFeedback[kind.type]||{},flatTurns=d.steps.filter(function(t){return [16,17,42,43,50,51].indexOf(t.type)>=0;}).length;
@@ -1237,17 +2579,31 @@
                 if(p===2&&metrics.left&&metrics.right)score+=25;
                 if(kind.type===19&&d.steps.some(function(t){return isCork(t.type);}))score+=p===2?20:p===1?10:0;
                 if(p===2&&kind.cat==='rollercoaster'&&metrics.longest>(cp.large||cp.airtime?36:cp.mouse?6:20))score-=(metrics.longest-(cp.large||cp.airtime?36:cp.mouse?6:20));
-            }if(d.library)score+=state.trackSource===1?150:state.trackSource===2?65+(d.adapted?25:0):35;out.push({design:d,score:score,stats:m,metrics:metrics,novelty:novelty});}
-        if(kind.tracked&&state.trackSource!==3){var imported=libraryDesigns(kind);if(localTracks)state.trace.push(kind.name+' local geometry accepted: '+imported.length);imported.forEach(consider);if(cooling)state.trace.push(kind.name+' | '+cooling+' imported layouts on calendar retry hold');}
+            }if(p===2&&kind.cat==='rollercoaster'){var sh=d.openTrack||[2,3,4,23,35,36].indexOf(d.operatingMode)>=0;var recent=map.rides.filter(function(r){return r.classification==='ride'&&[2,3,4,23,35,36].indexOf(r.mode)>=0;}).length;score+=sh?-Math.min(180,45+recent*35):35;}if(d.library)score+=state.trackSource===1?150:state.trackSource===2?65+(d.adapted?25:0):35;out.push({design:d,score:score,stats:m,metrics:metrics,novelty:novelty});}
+        if(kind.tracked&&state.trackSource!==3){var imported=workOnce('library-snapshot:'+kind.type,function(){
+            var ds=libraryDesigns(kind).slice();
+            // The validated library may contain many layouts of one type. Rotate a
+            // small batch through each live planning pass; keep the snapshot stable
+            // when a cooperative work slice resumes.
+            if(slicedRuntime&&planningWork&&ds.length>10){var rest=ds.slice(2),off=(Math.max(0,state.cycles-1)*8)%rest.length;return ds.slice(0,2).concat(rest.slice(off).concat(rest.slice(0,off)).slice(0,8));}
+            return ds;
+        });if(localTracks)state.trace.push(kind.name+' local geometry batch: '+imported.length);imported.forEach(consider);if(cooling)state.trace.push(kind.name+' | '+cooling+' imported layouts on calendar retry hold');}
         if(kind.importOnly||kind.tracked&&state.trackSource===1)return out.sort(function(a,b){return b.score-a.score;});
-        if(kind.advanced){freeDesigns(kind).forEach(consider);if(!kind.freeOnly&&!(p===2&&kind.cat==='rollercoaster'&&kind.type!==4)){var hr=p===2&&kind.cat==='rollercoaster'?coasterHeightRange(kind.type):[1,3];for(var h=hr[0];h<=Math.min(hr[1],hr[0]+3);h++)for(var a=4;a<=6+p;a++)for(var f=0;f<=1;f++)consider(circuit(a,2*h+5,Math.min(a,3),f,h,true));
+        if(kind.advanced&&!gentle)workOnce("freeCandidates:"+kind.type,function(){return freeDesigns(kind).slice();}).forEach(consider);
+        // Mixed mode still prepares custom designs, but on two of three live
+        // rounds, usable ready candidates can go straight to fit testing.
+        // Never skip the full search if there is no ready candidate, if a learned
+        // repair goal needs new geometry, or when using the procedural-only mode.
+        var quickDesign=slicedRuntime&&planningWork&&state.trackSource===0&&!gentle&&!goal&&out.some(function(o){return o.design.library;})&&state.cycles%3!==0;
+        if(quickDesign){state.trace.push(kind.name+' | ready designs first; further custom alternatives rotate in');return out.sort(function(a,b){return b.score-a.score;});}
+        if(kind.advanced){if(!kind.freeOnly&&!(p===2&&kind.cat==='rollercoaster'&&kind.type!==4)){var hr=p===2&&kind.cat==='rollercoaster'?coasterHeightRange(kind.type):[1,3];for(var h=hr[0];h<=Math.min(hr[1],hr[0]+3);h++)for(var a=4;a<=6+p;a++)for(var f=0;f<=1;f++)consider(rankedCircuit(a,2*h+5,Math.min(a,3),f,h,true));
             // Explicit standard track groups: looping has vertical loops; corkscrew and twister have both.
             var specialKinds=kind.type===15?[1,2]:kind.type===19||kind.type===51?[1,2,3,4]:[];
-            if(p>0) specialKinds.forEach(function(sp){for(var h=p===2?hr[0]:14;h<=(p===2?Math.min(hr[1],hr[0]+3):16);h++)for(var a=5;a<=7;a+=2){consider(circuit(a,2*h+5,3,0,h,true,sp));if(p===2)consider(circuit(a,2*h+5,4,1,h,true,sp));}});}
+            if(p>0) specialKinds.forEach(function(sp){for(var h=p===2?hr[0]:14;h<=(p===2?Math.min(hr[1],hr[0]+3):16);h++)for(var a=5;a<=7;a+=2){consider(rankedCircuit(a,2*h+5,3,0,h,true,sp));if(p===2)consider(rankedCircuit(a,2*h+5,4,1,h,true,sp));}});}
         }
         else for(var a=3;a<=5+p;a++)for(var b=1;b<=2+p;b++)for(var st=2;st<=Math.min(a,3+(p===2?1:0));st++){
-            consider(circuit(a,b,st));if(b>=2)consider(circuit(a,b,st,1,0,false));}
-        if(kind.advanced&&goal&&goal.severe){out=out.filter(function(o){return goalMatch(o.design,goal);});}if(energyRejects)state.trace.push(kind.name+' energy/height rejects: '+energyRejects+' (drop, inversion crest or estimated stall)');if(kind.advanced&&(duplicateCount||similarCount||failedCount))state.trace.push(kind.name+' design rejects: exact '+duplicateCount+' | similar >=85% '+similarCount+' | failed '+failedCount);if(kind.advanced&&!out.length){var cache=freeDesignCache[kind.type+':'+p];if(cache)cache.round=-1000;}if(p>0&&launchEligible(kind)){var circuitRank=out.reduce(function(v,o){return Math.max(v,o.score);},130),modes=launchModes(kind),preferred=modes[Math.floor(state.cycles/4)%modes.length],shuttleRound=state.cycles%4===0;launchAlternatives(kind,3).forEach(function(d){if(estimate(kind,d)>budget)return;var m=layoutMetrics(d),match=compareLayouts(kind.type,d,m),stats=designStats(kind.type,d);if(match.exact||stats.fail>0)return;var score=145+m.complexity+(stats.n?Math.min(20,stats.sum/stats.n-55):0);if(shuttleRound&&d.operatingMode===preferred)score=Math.max(score,circuitRank+15+m.complexity*.3);else if(d.operatingMode===preferred)score+=20;if(state.noSiteRounds>=2)score+=15;out.push({design:d,score:score,stats:stats,metrics:m,novelty:Math.round(100*(1-match.similarity))});});}out.sort(function(a,b){return b.score-a.score||a.design.steps.length-b.design.steps.length;});return out;
+            consider(rankedCircuit(a,b,st));if(b>=2)consider(rankedCircuit(a,b,st,1,0,false));}
+        if(kind.advanced&&goal&&goal.severe){out=out.filter(function(o){return goalMatch(o.design,goal);});}if(energyRejects)state.trace.push(kind.name+' energy/height rejects: '+energyRejects+' (drop, inversion crest or estimated stall)');if(kind.advanced&&(duplicateCount||similarCount||failedCount))state.trace.push(kind.name+' design rejects: exact '+duplicateCount+' | similar >=85% '+similarCount+' | failed '+failedCount);if(kind.advanced&&!out.length){var cache=freeDesignCache[kind.type+':'+p];if(cache)cache.round=-1000;}if(!gentle&&p>0&&launchEligible(kind)){var circuitRank=out.reduce(function(v,o){return Math.max(v,o.score);},130),modes=launchModes(kind),preferred=modes[Math.floor(state.cycles/4)%modes.length],shuttleRound=state.cycles%4===0;launchAlternatives(kind,3).forEach(function(d){if(estimate(kind,d)>budget)return;var m=layoutMetrics(d),match=compareLayouts(kind.type,d,m),stats=designStats(kind.type,d);if(match.exact||stats.fail>0)return;var score=145+m.complexity+(stats.n?Math.min(20,stats.sum/stats.n-55):0);if(shuttleRound&&d.operatingMode===preferred)score=Math.max(score,circuitRank+15+m.complexity*.3);else if(d.operatingMode===preferred)score+=20;if(state.noSiteRounds>=2)score+=15;out.push({design:d,score:score,stats:stats,metrics:m,novelty:Math.round(100*(1-match.similarity))});});}out.sort(function(a,b){return b.score-a.score||a.design.steps.length-b.design.steps.length;});return out;
     }
     function designShortlist(kind,options,p,noSiteRounds){
         if(!options.length)return [];
@@ -1266,86 +2622,157 @@
     }
     function estimate(kind,design){return design?Math.ceil(kind.estimate*design.steps.length/(kind.advanced?30:16)):kind.estimate;}
     function kindUnavailable(k){return k.tracked&&(!state.legacyTracks||((k.importOnly||state.trackSource===1)?(state.trackSource===3||!availableLibraryDesigns(k).length):state.trackSource!==3&&availableLibraryDesigns(k).length?false:k.advanced?!circuit(4,7,3,0,1,true):!circuit()));}
-    // Aggro retains four of six slots for coaster attempts whenever a supported researched coaster is affordable.
-    // A demolished coaster is replaced before lower categories; the reservation survives park saves.
+    // Prefer coasters, but release the ordinary soft reservation after three unsuccessful searches.
+    // A real demolished-coaster replacement retains its final reserved slot across saves.
     function coasterPolicy(s,budget,inventory){
         var q=quota(s.month,state.profile), pending=state.coasterSlots.pending||0;
-        var possible=state.legacyTracks&&state.selfReview&&typeof context.getTrackSegment==='function'&&typeof map.getTrackIterator==='function'&&CATALOG.some(function(k){return k.cat==='rollercoaster'&&k.estimate<=budget&&inventory.some(function(r){return r.type==='ride'&&r.rideType===k.type;})&&!kindUnavailable(k);});
+        var rides=map.rides,possible=state.legacyTracks&&state.selfReview&&typeof context.getTrackSegment==='function'&&typeof map.getTrackIterator==='function'&&CATALOG.some(function(k){return k.cat==='rollercoaster'&&k.estimate<=budget&&!(state.cooldown[k.type]>state.cycles)&&canAddRideType(k,s,budget,rides)&&repeatAllowed(k,s,budget,rides,inventory)&&inventory.some(function(r){return r.type==='ride'&&r.rideType===k.type;})&&!kindUnavailable(k);});
         var other=state.coasterSlots.other[s.month]||0,remaining=q.limit-q.used;
-        return {possible:possible,pending:pending,other:other,block:state.profile===2&&(possible&&(remaining<=pending||other>=2||state.coasterSearchRounds<3)||pending>0&&remaining<=pending)};
+        return {possible:possible,pending:pending,other:other,block:state.profile===2&&!guestPreference().gentle&&(possible&&state.coasterSearchRounds<3||pending>0&&remaining<=pending)};
     }
     function constructionPlan(s,onPlan) {
-        var p=PROFILES[state.profile], inventory=park.research&&park.research.inventedItems;
-        if(state.trackSource===1&&(!localTracks||!localTracks.designs||!localTracks.designs.length))state.trace.unshift('PREBUILT ONLY: no local track files imported; use Track Library Builder.html. No custom-coaster fallback.');
+        var p=PROFILES[state.profile], inventory=researchedRides(!slicedRuntime),nativeInventory=inventory,atmOnly=!autoBuild(),atm=atmDemand(s);
+        if(atmOnly&&(!state.atm||atm.count>=atm.target||!inventory||!inventory.some(function(r){return r.type==='ride'&&r.rideType===45;})))return null;
+        if(state.atm)state.trace.push('ATM: '+atm.reason);
+        if(!atmOnly&&state.trackSource===1&&(!localTracks||!localTracks.designs||!localTracks.designs.length))state.trace.unshift('PREBUILT ONLY: no local track files imported; use Track Library Builder.html. No custom-coaster fallback.');
         var calendar=quota(s.month,state.profile);state.trace.push(quotaText());
         if(!inventory){state.buildNote='Research API unavailable';state.trace.push('Build blocked: research API unavailable');return null;}
-        var budget=projectBudget(s); if(!s.noMoney&&budget<4000){state.buildNote='Saving for construction';state.trace.push('Build blocked: cap '+money(budget)+' below '+money(4000));return null;}
-        if(mobileLibrary()&&calendar.allowed&&state.legacyTracks&&state.trackSource!==3){
-            CATALOG.forEach(function(k){if(k.tracked&&inventory.some(function(r){return r.type==='ride'&&r.rideType===k.type;}))libraryDesigns(k);});
-            if(libraryJobs.length){state.buildNote='Indexing imported tracks in small batches';state.trace.unshift('Imported library indexing: '+libraryJobs.reduce(function(n,j){return n+j.records.length-j.at;},0)+' remaining local designs');return null;}
-        }
-        var available=[],i,j,k,r,counts={},rides=map.rides, cats=categoryCounts();var policy=coasterPolicy(s,budget,inventory);if(state.profile===2)state.trace.unshift('Coaster reserve: '+policy.pending+' replacements | other ride attempts '+policy.other+'/2 when coasters affordable | '+(policy.block?'lower rides deferred':'lower rides permitted'));
-        if(state.expansionProject){var ep=state.expansionProject,es=ep.site,ei=ep.item,ek=ei.kind,st=objects('station').filter(function(o){return !!o;})[0];
-            var valid=ep.profile===state.profile&&(!ek.flat||calendar.allowed)&&(!ek.flat||ek.cat==='rollercoaster'||!policy.block)&&inventory.some(function(r){return r.type==='ride'&&r.rideType===ek.type&&r.object===ei.object;})&&budget>=estimate(ek,ei.design)+es.paths.length*120&&(!ek.flat||!!st)&&!!normal(es.anchor,ep.z)&&(!ek.tracked||!importTrackBlocked(ek,ei.design)&&!importSiteBlocked(ek,ei.design,es,ep.z)&&designFits(ei.design,es.origin,es.dir,ep.z))&&es.paths.every(function(t){return empty(t.p,ep.z);});
-            if(valid&&ei.design&&ek.advanced){var match=compareLayouts(ek.type,ei.design,layoutMetrics(ei.design));valid=!match.exact&&!(state.profile===2&&match.near)&&!designStats(ek.type,ei.design).fail;}
-            if(valid){es.design=ei.design||null;return {priority:ei.priority,construction:true,action:'ridecreate',args:{rideType:ek.type,rideObject:ei.object,entranceObject:st?st.index:65535,colour1:0,colour2:0,inspectionInterval:2},label:'Build reserved '+ek.name+' ('+key(es.origin)+')',kind:ek,site:es,z:ep.z,key:'exp:'+ek.type+':'+key(es.origin),score:235,budget:budget,spread:0,spatialBonus:0,frontier:0,growth:0,expansionProject:ep};}
+        var cashBudget=projectBudget(s),financing=loanPlanning(s,cashBudget),budget=financing.budget; if(!s.noMoney&&budget<4000){state.buildNote='Saving for construction';state.trace.push('Build blocked: cap '+money(budget)+' below '+money(4000));return null;}
+        // Never gate all construction on the imported-library queue. Queue researched types
+        // incrementally during the catalog pass, and use only already validated geometries.
+        var indexLibrary=!atmOnly&&mobileLibrary()&&calendar.allowed&&state.legacyTracks&&state.trackSource!==3;
+        var asyncPlanning=slicedRuntime&&onPlan&&state.running,scoped=null;
+        if(!atmOnly&&slicedRuntime){scoped=stageCatalog(inventory,s,budget,calendar,!!(asyncPlanning&&!state.dry));inventory=scoped.items;}
+        var scenarioGoal=scenarioObjective(),qualifiedObjects={};if(objectiveCoaster(scenarioGoal))map.rides.forEach(function(r){if(objectiveQualified(r,scenarioGoal))qualifiedObjects[objectiveRideKey(r)]=true;});
+        var scopedTypes={},nativeTypes={};inventory.forEach(function(r){var old=scopedTypes[r.rideType];if(!old||objectiveCoaster(scenarioGoal)&&qualifiedObjects['obj:'+old.object]&&!qualifiedObjects['obj:'+r.object])scopedTypes[r.rideType]=r;});nativeInventory.forEach(function(r){nativeTypes[r.rideType]=true;});
+        var needsRide=s.rides===0,needsShop=!!(scoped&&scoped.foundation&&scoped.services.length&&s.rides>0)||!s.open&&s.openRides>0&&!map.rides.some(function(r){return (r.classification==='stall'||r.classification==='facility')&&r.status==='open';});
+        var starterTypes=CATALOG.filter(function(k){return !k.tracked&&k.type!==45&&(!k.flat||calendar.allowed)&&k.estimate<=budget&&!!scopedTypes[k.type]&&!(state.cooldown[k.type]>state.cycles)&&(needsShop?!k.flat&&(scoped&&scoped.services.length?scoped.services:ESSENTIALS).indexOf(k.type)>=0:k.flat);});
+        // Only the opening phase gets the compact starter pass; every third failed
+        // pass re-enables all designs, and established parks retain normal priorities.
+        var starter=!!(asyncPlanning&&!atmOnly&&starterTypes.length&&(needsShop||needsRide)&&(needsShop||state.noSiteRounds%3!==2));
+        // A fully unlocked scenario can contain dozens of starter flat rides. Rotate
+        // small, affordable choices only after failed searches; start with compact flats.
+        if(starter&&starterTypes.length>3){starterTypes.sort(function(a,b){return a.estimate-b.estimate||a.type-b.type;});var offset=(state.noSiteRounds*3)%starterTypes.length;starterTypes=starterTypes.slice(offset).concat(starterTypes.slice(0,offset)).slice(0,3);}
+        if(starter)state.trace.unshift('Startup: short search for '+(needsShop?'an opening shop':'the first affordable attraction')+'; track indexing continues in background');
+        var available=[],i,j,k,r,counts={},rides=map.rides, cats=categoryCounts();var policy=atmOnly||starter?{pending:0,other:0,block:false,possible:false}:coasterPolicy(s,budget,inventory);if((starter||scoped&&scoped.foundation&&s.openRides===0)&&calendar.allowed)policy.block=false;var hardReserve=policy.block&&policy.pending>0&&calendar.limit-calendar.used<=policy.pending;if(state.profile===2)state.trace.unshift('Coaster reserve: '+policy.pending+' replacements | other ride attempts '+policy.other+' | coaster search misses '+state.coasterSearchRounds+'/3 | '+(policy.block?'lower rides deferred':'lower rides permitted'));
+        if(!atmOnly&&state.expansionProject){var ep=state.expansionProject,es=ep.site,ei=ep.item,ek=ei.kind,st=objects('station').filter(function(o){return !!o;})[0];
+            var valid=(ek.type!==45||state.atm)&&ep.profile===state.profile&&(!ek.flat||calendar.allowed)&&canAddRideType(ek,s,budget,rides)&&repeatAllowed(ek,s,budget,rides,nativeInventory)&&(!ek.flat||ek.cat==='rollercoaster'||!policy.block||ep.cashOnly)&&nativeInventory.some(function(r){return r.type==='ride'&&r.rideType===ek.type&&r.object===ei.object;})&&budget>=estimate(ek,ei.design)+es.paths.length*120&&(!ek.flat||!!st)&&!!normal(es.anchor,ep.z)&&(!ek.tracked||!importTrackBlocked(ek,ei.design)&&!importSiteBlocked(ek,ei.design,es,ep.z)&&designFits(ei.design,es.origin,es.dir,ep.z))&&es.paths.every(function(t){return empty(t.p,ep.z);});
+            if(valid&&ei.design&&(ek.advanced||flexibleTrack(ek))){var match=compareLayouts(ek.type,ei.design,layoutMetrics(ei.design));valid=!match.exact&&!(state.profile===2&&match.near)&&!designStats(ek.type,ei.design).fail;}
+            if(valid){es.design=ei.design||null;var reservedFunding=projectFunding(ep.cashOnly?{enabled:false,base:cashBudget}:financing,estimate(ek,ei.design)+es.paths.length*120+(financing.enabled&&ek.flat?(es.portals||[es]).length*400:0));if(!reservedFunding)valid=false;else return {finance:reservedFunding.finance,priority:ei.priority,construction:true,action:'ridecreate',args:{rideType:ek.type,rideObject:ei.object,entranceObject:st?st.index:65535,colour1:0,colour2:0,inspectionInterval:2},label:'Build reserved '+ek.name+' ('+key(es.origin)+')',kind:ek,site:es,z:ep.z,key:'exp:'+ek.type+':'+key(es.origin),score:235,budget:reservedFunding.budget,spread:0,spatialBonus:0,frontier:0,growth:0,expansionProject:ep};}
             ep.route.forEach(function(t){var a=state.ownedPaths[key(t.p)+':'+t.z];if(a&&a.id===-1)a.orphan=true;});state.expansionProject=null;state.trace.push('Reserved expansion project cancelled; orphan leaf cleanup queued');
         }
-        var genTypes=calendar.allowed&&state.legacyTracks&&state.selfReview&&state.trackSource!==1?CATALOG.filter(function(k){return k.advanced&&!k.importOnly&&k.estimate<=budget&&!(state.cooldown[k.type]>state.cycles)&&inventory.some(function(r){return r.type==='ride'&&r.rideType===k.type;});}):[];
-        if(state.profile!==2)genTypes=genTypes.filter(function(k){return map.rides.filter(function(r){return r.type===k.type;}).length<Math.max(1,Math.ceil(s.guests/180),state.profile===1&&s.rides>=3&&!s.noMoney&&budget>=500000?2:0);});
+        var genTypes=!guestPreference().gentle&&!starter&&!atmOnly&&calendar.allowed&&state.legacyTracks&&state.selfReview&&state.trackSource!==1?CATALOG.filter(function(k){return k.advanced&&!k.importOnly&&k.estimate<=budget&&!(state.cooldown[k.type]>state.cycles)&&inventory.some(function(r){return r.type==='ride'&&r.rideType===k.type;});}):[];
+        genTypes=genTypes.filter(function(k){return canAddRideType(k,s,budget,rides);});
         var waiting=genTypes.filter(function(k){var e=freeDesignCache[k.type+':'+state.profile];return !e||e.next<(state.profile===2?4:2)||state.cycles-e.round>=((state.physicsFeedback[k.type]||{}).stalls?4:12);});
-        if(state.profile===2&&waiting.some(function(k){return k.cat==='rollercoaster';}))waiting=waiting.filter(function(k){return k.cat==='rollercoaster';});designTarget=waiting.length?waiting[(Math.max(0,state.cycles-1))%waiting.length].type:null;
+        var designRound=Math.max(0,state.cycles-1),designIndex=designRound;
+        if(state.profile===2&&waiting.some(function(k){return k.cat==='rollercoaster';})){
+            waiting=waiting.filter(function(k){return k.cat==='rollercoaster';});
+            var majorWaiting=waiting.filter(function(k){return coasterTier(k)===2&&scenarioBuildPriority(k,false)===null;});
+            if(majorWaiting.length&&designRound%3!==2){waiting=majorWaiting;designIndex=Math.floor(designRound/3)*2+designRound%3;}
+            else if(majorWaiting.length){var otherWaiting=waiting.filter(function(k){return majorWaiting.indexOf(k)<0;});if(otherWaiting.length){waiting=otherWaiting;designIndex=Math.floor(designRound/3);}}
+        }
+        designTarget=waiting.length?waiting[designIndex%waiting.length].type:null;
 
         for(i=0;i<rides.length;i++){r=rides[i];counts[r.type]=(counts[r.type]||0)+1;}
-        for(i=0;i<CATALOG.length;i++){
-            k=CATALOG[i];var target=k.flat?Math.max(1,Math.ceil(s.guests/180)):Math.max(1,Math.ceil(s.guests/250));
-            // Invest ahead of demand when funds allow, but prefer missing types over duplicates.
-            if(k.flat&&state.profile===2)target=Infinity;
-            else if(k.flat&&state.profile===1&&s.rides>=3&&!s.noMoney&&budget>=500000)target=Math.max(target,2);
-            if(k.type===32||k.type===35||k.type===45||k.type===48)target=s.guests>=150?Math.max(1,Math.ceil(s.guests/500)):0;
-            var count=counts[k.type]||0, categoryCount=cats[k.cat]||0;
+        var savedTarget=designTarget, remainingQuota=1;
+        function catalogOne(index){
+            var k=CATALOG[index],j,r;if(atmOnly&&k.type!==45||k.type===45&&!state.atm)return;
+            if(starter&&starterTypes.indexOf(k)<0)return;var target=rideTypeTarget(k,s,budget,rides);
+            // Shops, toilets, ATM and other services are demand-based, not attraction-capped.
+            if(k.type===32||k.type===35||k.type===48)target=scoped&&scoped.foundation&&scoped.services.indexOf(k.type)>=0?1:s.guests>=150?Math.max(1,Math.ceil(s.guests/500)):0;
+            if(k.type===45)target=atm.target;
+            var obj=scenarioObjective();if(obj.type==='monthlyFoodIncome'&&(k.type===28||k.type===30)&&objectiveMonthly(obj)<obj.income&&s.guests>=100)target=Math.max(target,Math.ceil(s.guests/150));
+            var count=counts[k.type]||0, categoryCount=cats[k.cat]||0;if(scoped&&scoped.foundation&&scoped.services.indexOf(k.type)>=0&&target<=count&&!rides.some(function(r){return r.type===k.type&&r.status==='open';}))target=count+1;
             var score=(k.flat? (s.rides===0?94:60) : (k.type===32||k.type===35||k.type===45||k.type===48?43:67)) + (count===0?15:0) - count*12 - (k.flat?(k.tracked?Math.min(categoryCount,2)*5:categoryCount*5):0) + styleBias(k) + Math.min(20,Math.floor(s.guests/100)*3);
-            var essentialBonus=state.profile===2&&s.rides>0&&count===0&&[28,30,36].indexOf(k.type)>=0?120:0;score+=essentialBonus;var priority=buildPriority(k,essentialBonus>0);
-            if(state.profile===2&&k.cat==='rollercoaster'&&count===0)score+=65;var item=null;for(j=0;j<inventory.length;j++){r=inventory[j];if(r.type==='ride'&&r.rideType===k.type){item=r;break;}}
-            var reason=state.cooldown[k.type]>state.cycles?'recovery cooldown':k.tracked&&!state.legacyTracks?'tracked rides disabled':!item?'not researched':kindUnavailable(k)?'track geometry unavailable':k.advanced&&!state.selfReview?'coasters/water require automatic test review':k.flat&&!calendar.allowed?'construction quota reached':k.flat&&k.cat!=='rollercoaster'&&policy.block?'coaster reservation / priority search':count>=target?'target met':budget<(k.tracked?(k.advanced?k.estimate:estimate(k,circuit(3,1,2)||circuit())):k.estimate)?'budget too low':'eligible';
-            state.trace.push(k.name+': '+score+' | '+reason+' | est '+money(k.estimate));state.trace.push('  '+k.cat+' | owned '+count+'/'+(target===Infinity?'unlimited (growth)':target)+' | category '+categoryCount+(state.profile===2?' | build priority '+priority:''));
+            var essentialBonus=scoped&&scoped.foundation&&scoped.services.indexOf(k.type)>=0?160:state.profile===2&&s.rides>0&&count===0&&[28,30,36].indexOf(k.type)>=0?120:0;if(k.type===45&&atm.urgent)essentialBonus+=180;score+=essentialBonus;var priority=varietyPriority(k,count,buildPriority(k,essentialBonus>0));if(k.flat&&!flexibleTrack(k)&&count>0){score-=45;}
+            if(state.profile===2&&k.cat==='rollercoaster'&&count===0)score+=65;var item=scopedTypes[k.type]||null;
+            var reason=state.cooldown[k.type]>state.cycles?'recovery cooldown':k.tracked&&!state.legacyTracks?'tracked rides disabled':!item?(nativeTypes[k.type]?'not in this catalog batch':'not researched'):k.advanced&&!state.selfReview?'coasters/water require automatic test review':k.flat&&!calendar.allowed?'construction quota reached':k.flat&&k.cat!=='rollercoaster'&&policy.block&&(!asyncPlanning||hardReserve)?'coaster reservation / priority search':count>=target?(k.flat?(flexibleTrack(k)?'repeat held: measured profit / demand':count>=RULES.rideTypeCap?'ride type hard cap (2)':'duplicate held: open ride needs 10 min queue'):'target met'):!repeatAllowed(k,s,budget,rides,nativeInventory)?'repeat held: evaluate other tracked types first':budget<(k.tracked&&!k.advanced?0:k.estimate)?'budget too low':kindUnavailable(k)?(libraryPending(k)?'track indexing pending':'track geometry unavailable'):budget<(k.tracked&&!k.advanced?estimate(k,circuit(3,1,2)||circuit()):k.estimate)?'budget too low':'eligible';
+            state.trace.push(k.name+': '+score+' | '+reason+' | est '+money(k.estimate));state.trace.push('  '+k.cat+' | owned '+count+'/'+target+' | category '+categoryCount+(state.profile===2?' | build priority '+priority:''));
             state.trace.push('  score: base '+(k.flat?(s.rides===0?94:60):(k.type===32||k.type===35||k.type===45||k.type===48?43:67))+' + novelty '+(count===0?15:0)+' - copies '+count*12+' - category '+(k.flat?(k.tracked?Math.min(categoryCount,2)*5:categoryCount*5):0)+' + style '+styleBias(k)+' + guests '+Math.min(20,Math.floor(s.guests/100)*3)+' + essential '+essentialBonus);
+            if(reason==='track geometry unavailable'&&!libraryPending(k))noteAlternative(k,s,budget,rides);
             if(reason==='eligible'){
                 if(k.tracked){var options=designOptions(k,budget);state.trace.push(k.name+' design candidates (duplicate/failed layouts excluded): '+options.length+(state.designGoals[k.type]?' | learned goal '+state.designGoals[k.type].direction+' than hill '+state.designGoals[k.type].hill:''));options.slice(0,5).forEach(function(o){state.trace.push('Design '+o.design.signature+' score '+o.score.toFixed(1)+(o.metrics?' | '+creativityText(o.metrics,o.novelty):'')+' | samples '+o.stats.n+' | failures '+o.stats.fail+' | est '+money(estimate(k,o.design)));});
                     // Rank before fitting. Aggressive does not get a cheap oval merely because it fits sooner.
-                    var shortlist=designShortlist(k,options,state.profile,state.noSiteRounds);
+                    var shortlist=designShortlist(k,options,guestPreference().gentle?0:state.profile,state.noSiteRounds);
                     if(k.advanced&&state.profile===2)state.trace.push('Creative search: '+shortlist.length+' shortlisted | profile '+trackProfile(k.type).name+' | simple coaster fallback disabled (except Junior)');
-                    shortlist.forEach(function(o){available.push({kind:k,object:o.design.vehicleObject==null?item.object:o.design.vehicleObject,score:score+(o.score-55)*.35,priority:priority,design:o.design});});
+                    var beforeTypes=available.length;shortlist.forEach(function(o){if(o.design.vehicleObject!=null&&!inventory.some(function(r){return r.type==='ride'&&r.rideType===k.type&&r.object===o.design.vehicleObject;}))return;available.push({kind:k,object:o.design.vehicleObject==null?item.object:o.design.vehicleObject,score:score+(o.score-55)*.35+(objectiveCoaster(scenarioGoal)&&k.cat==='rollercoaster'&&!qualifiedObjects['obj:'+(o.design.vehicleObject==null?item.object:o.design.vehicleObject)]?90:0),priority:priority,design:o.design});});
+                    if(available.length===beforeTypes&&!libraryPending(k)&&!designJob)noteAlternative(k,s,budget,rides);
                 }else available.push({kind:k,object:item.object,score:score,priority:priority});
             }
         }
-        inventory.forEach(function(r){if(r.type==='ride'&&!CATALOG.some(function(k){return k.type===r.rideType;}))state.trace.push('Ride type '+r.rideType+': no compatible construction profile yet');});
+        function afterCatalog(){
+        Object.keys(scopedTypes).forEach(function(t){if(!catalogByType[t])state.trace.push('Ride type '+t+': no compatible construction profile yet');});
+        // Ordinary coaster priority must not wait on geometry which isn't ready.
+        // Keep the last reserved replacement slot protected unconditionally.
+        if(asyncPlanning&&policy.block&&!hardReserve){
+            if(available.some(function(item){return item.kind.cat==='rollercoaster';}))available=available.filter(function(item){return !item.kind.flat||item.kind.cat==='rollercoaster';});
+            else state.trace.unshift('No ready coaster candidate this round: compact rides/services may proceed while indexing continues');
+        }
         available.sort(compareBuild);
         
         var station=objects('station').filter(function(o){return !!o;})[0];
-        var total=map.size.x*map.size.y, n=Math.min(slicedRuntime?512:SCAN_BUDGET,total), best=null, anchors=0, validSites=0, blockedSites=0, bestByType={},crossCache={},terrainRiskCache={};
+        var total=map.size.x*map.size.y, n=Math.min(slicedRuntime?512:SCAN_BUDGET,total), best=null, anchors=0, validSites=0, blockedSites=0, bestByType={},checkedTypes={},crossCache={},terrainRiskCache={};
         connectionCache={};var centres=state.centres.slice();rides.forEach(function(r){(r.stations||[]).forEach(function(st){if(st.start&&inside(Math.floor(st.start.x/32),Math.floor(st.start.y/32)))centres.push({x:Math.floor(st.start.x/32),y:Math.floor(st.start.y/32)});});});
-        var scan=[];for(i=0;i<n;i++){var ix=(state.cursor+i)%total,pt={x:ix%map.size.x,y:Math.floor(ix/map.size.x)};
+        var localPoints=[],localAt=0,localSeen={};
+        var scan=[],mapAt=0,zonesToSurvey=[],zoneAt=0,anchorKeys=null,anchorAt=0,seenAnchors={},gatePlan=null;
+        var foundationSearch=!!(asyncPlanning&&!atmOnly&&scoped&&scoped.foundation&&nativeInventory.length);
+        var quickMap=!!(starter&&state.noSiteRounds<2||foundationSearch&&state.noSiteRounds<2||asyncPlanning&&state.profile===2&&state.noSiteRounds===0&&state.cycles%4!==0&&Object.keys(state.anchorCache).length),seekPath=!!(asyncPlanning&&(available.length||foundationSearch)&&!Object.keys(state.anchorCache).length),firstAnchorAt=-1;
+        if(asyncPlanning&&!seekPath&&Object.keys(state.anchorCache).length){
+            var known=Object.keys(state.anchorCache), off=(state.cycles*4)%known.length;
+            known.slice(off).concat(known.slice(0,off)).slice(0,4).forEach(function(k){var a=state.anchorCache[k];for(var dx=-4;dx<=4;dx++)for(var dy=-4;dy<=4;dy++){var pt={x:a.x+dx,y:a.y+dy},id=key(pt);if(!localSeen[id]&&inside(pt.x,pt.y)){localSeen[id]=true;localPoints.push(pt);}}});
+            n=Math.min(total,quickMap?16:48);
+        }
+        function discoverPoint(pt){if(!inside(pt.x,pt.y))return;
             var es=elements(pt.x,pt.y);es.forEach(function(e){if(e.type==='footpath'&&flatPath(es,true,e.baseZ))state.anchorCache[key(pt)+':'+e.baseZ]={x:pt.x,y:pt.y,z:e.baseZ};});
-            if(pt.x%6===0&&pt.y%6===0)surveyZone(pt);}
-        var seenAnchors={};Object.keys(state.anchorCache).forEach(function(k){var a=state.anchorCache[k],m=flatPath(elements(a.x,a.y),true,a.z);if(m){var ak=key(a)+':'+m.z;if(!seenAnchors[ak]){seenAnchors[ak]=true;scan.push({x:a.x,y:a.y,z:m.z});}}else delete state.anchorCache[k];});
-        var allAnchors=scan.length, sample=mobileLibrary()?4:slicedRuntime?Math.min(10,4+Math.floor(state.noSiteRounds/4)):[12,12,16][state.profile]+Math.min(16,Math.floor(state.noSiteRounds/3)*4), offset=allAnchors?((state.cycles-1)*sample)%allAnchors:0;
+            if(!atmOnly&&!gatePlan&&es.some(function(e){return e.type==='entrance'&&e.sequence===0;})&&!Object.keys(state.anchorCache).length){
+                var g=parkGateAt(pt);if(g)gatePlan=seedEntrancePlan(g,cashBudget);
+            }
+        }
+        // New scenarios usually open the camera around their entrance. Find a nearby
+        // owned path in small rings first; if none exists, still scan the whole map.
+        var viewSeed=null,viewRing=0,viewAt=0,viewPoints=null;
+        if(seekPath&&typeof ui!=='undefined'&&ui.mainViewport&&typeof ui.mainViewport.getCentrePosition==='function'){
+            try{var vc=ui.mainViewport.getCentrePosition();if(vc&&isFinite(vc.x)&&isFinite(vc.y))viewSeed={x:Math.floor(vc.x/32),y:Math.floor(vc.y/32)};}catch(e){}
+        }
+        function viewSearch(){
+            var start=Date.now(),count=0;
+            while(viewSeed&&viewRing<=12&&count<48&&Date.now()-start<4){
+                if(!viewPoints){viewPoints=[];var r=viewRing;if(!r)viewPoints.push(viewSeed);else {for(var x=-r;x<=r;x++){viewPoints.push({x:viewSeed.x+x,y:viewSeed.y-r});viewPoints.push({x:viewSeed.x+x,y:viewSeed.y+r});}for(var y=1-r;y<r;y++){viewPoints.push({x:viewSeed.x-r,y:viewSeed.y+y});viewPoints.push({x:viewSeed.x+r,y:viewSeed.y+y});}}viewAt=0;}
+                while(viewAt<viewPoints.length&&count<48&&Date.now()-start<4){discoverPoint(viewPoints[viewAt++]);count++;}
+                if(viewAt>=viewPoints.length){viewRing++;viewPoints=null;}
+                if(gatePlan&&s.rides===0){viewSeed=null;seekPath=false;n=0;return;}
+                if(Object.keys(state.anchorCache).length&&viewRing>=3){viewSeed=null;seekPath=false;if(quickMap)n=0;else {var seed=state.anchorCache[Object.keys(state.anchorCache)[0]];for(var dx=-6;dx<=6;dx+=6)for(var dy=-6;dy<=6;dy+=6)zonesToSurvey.push({x:seed.x+dx,y:seed.y+dy});}return;}
+            }
+            if(viewRing>12)viewSeed=null;
+        }
+        function discoverTile(index){var ix=(state.cursor+index)%total,pt={x:ix%map.size.x,y:Math.floor(ix/map.size.x)};discoverPoint(pt);
+            if(gatePlan&&s.rides===0&&!Object.keys(state.anchorCache).length){n=index+1;seekPath=false;}
+            if(seekPath&&firstAnchorAt<0&&Object.keys(state.anchorCache).length){firstAnchorAt=index;n=Math.min(total,quickMap?index+49:Math.max(index+129,512));}
+            if(!quickMap&&!atmOnly&&pt.x%6===0&&pt.y%6===0&&(!seekPath||firstAnchorAt>=0))zonesToSurvey.push(pt);}
+        function checkAnchor(k){var a=state.anchorCache[k],m=flatPath(elements(a.x,a.y),true,a.z);if(m){var ak=key(a)+':'+m.z;if(!seenAnchors[ak]){seenAnchors[ak]=true;scan.push({x:a.x,y:a.y,z:m.z});}}else delete state.anchorCache[k];}
+        function afterMap(){
+        var allAnchors=scan.length;
+        if(!allAnchors&&gatePlan&&sameGate(gatePlan.seedGate)){state.cursor=(state.cursor+n)%total;state.noSiteRounds=0;state.buildNote=gatePlan.label;return gatePlan;}
+        var district=activeArea();if(district)state.trace.unshift('Reserved expansion district near '+key(district.p)+' | '+district.room+' sampled clear tiles');
+        var sample=mobileLibrary()?4:slicedRuntime?Math.min(10,4+Math.floor(state.noSiteRounds/4)):[12,12,16][state.profile]+Math.min(16,Math.floor(state.noSiteRounds/3)*4), offset=allAnchors?((state.cycles-1)*sample)%allAnchors:0;
         var allScan=scan.slice(offset).concat(scan.slice(0,offset));
+        if(district){allScan.sort(function(a,b){return dist(a,district.p)-dist(b,district.p);});}
         if(state.landing&&state.landing.until>=state.cycles){var lp=state.landing.p,m=flatPath(elements(lp.x,lp.y),true,lp.z);if(m){allScan=allScan.filter(function(a){return !same(a,lp)||a.z!==m.z;});allScan.unshift({x:lp.x,y:lp.y,z:m.z});}}
         scan=allScan.slice(0,sample);
         if(state.noSiteRounds>=6)state.trace.unshift('Adaptive search: '+Object.keys(globalZones).length+' height-layer zones; rotating distant frontiers');
-        if(!available.length){state.cursor=(state.cursor+n)%total;state.noSiteRounds++;if(policy.possible&&calendar.allowed)state.coasterSearchRounds++;state.buildNote=designJob?'Design search in progress; map scan continues':calendar.allowed?'No eligible design yet; scanning other zones':'Ride construction quota reached; maintenance remains active';state.trace.unshift('Site scan: '+n+' tiles; '+allAnchors+' cached anchors; waiting for eligible designs');return null;}
+        if(!available.length){state.cursor=(state.cursor+n)%total;state.noSiteRounds++;if(policy.possible&&calendar.allowed)state.coasterSearchRounds++;state.buildNote=libraryJobs.length?'Indexing '+libraryJobs.reduce(function(n,j){return n+j.records.length-j.at;},0)+' tracked designs; no eligible site candidate yet':designJob?'Design search in progress; map scan continues':calendar.allowed?'No eligible design yet; scanning other zones':'Ride construction quota reached; maintenance remains active';state.trace.unshift('Site scan: '+n+' tiles; '+allAnchors+' cached anchors; waiting for eligible designs');return null;}
         // Scan top five types and three rotating alternatives, not all geometries at every anchor.
         var types=[];available.forEach(function(a){if(types.indexOf(a.kind.type)<0)types.push(a.kind.type);});
         var scanTypes=types;if(slicedRuntime&&types.length>3){var rotating=types.slice(1),rot=((state.cycles-1)*2)%rotating.length;scanTypes=types.slice(0,1).concat(rotating.slice(rot).concat(rotating.slice(0,rot)).slice(0,2));}else if(types.length>8){var tail=types.slice(5),start=((state.cycles-1)*3)%tail.length;scanTypes=types.slice(0,5).concat(tail.slice(start).concat(tail.slice(0,start)).slice(0,3));}
         var scanItems=available.filter(function(a){return scanTypes.indexOf(a.kind.type)>=0;});
         function scoreSites(item,a,ss){
+            if(!asyncPlanning)checkedTypes[item.kind.type]=item.kind;
             for(var l=0;l<ss.length;l++){
-                        var site=ss[l];site.design=item.design||null;var id=item.kind.type+(site.design?":"+site.design.signature:"")+':'+site.origin.x+','+site.origin.y+','+site.dir+':Z'+a.z+(site.en?':'+key(site.en)+':'+key(site.ex):'');
+                        var site=ss[l];if(atmOnly&&site.paths.length)continue;site.design=item.design||null;var id=item.kind.type+(site.design?":"+site.design.signature:"")+':'+site.origin.x+','+site.origin.y+','+site.dir+':Z'+a.z+(site.en?':'+key(site.en)+':'+key(site.ex):'');
                         if(state.blocked[id]>state.cycles||importSiteBlocked(item.kind,site.design,site,a.z)||site.design&&site.design.nativeImport&&accessConflict(site,a.z)){blockedSites++;continue;}
-                        var spread=centres.length?Math.min(10,centres.reduce(function(m,c){return Math.min(m,dist(c,site.origin));},999)):0;var bonus=spread*(item.kind.flat?3:1.5);var frontier=futureFrontier(site,a.z);var growth=centres.length&&item.kind.flat?Math.min(site.preCount,5)*2:0;var score=item.score+bonus+growth-(frontier<2?(2-frontier)*18:0)-site.paths.length*(centres.length?1:2)+site.paths.filter(function(s){return s.queue;}).length*3-(site.queue&&dist(site.queue,site.exit)===1?2:0);if(budget<estimate(item.kind,site.design)+site.paths.length*120)continue;if(state.profile===2&&site.design&&item.kind.cat==='rollercoaster'){var ck=site.design.signature+':'+key(site.origin)+':'+site.dir+':'+a.z;if(crossCache[ck]===undefined)crossCache[ck]=Math.min(12,sharedTrackTiles(site.design,site.origin,site.dir,a.z))*9;score+=crossCache[ck];}if(site.design){var tk=site.design.signature+':'+key(site.origin)+':'+site.dir+':'+a.z;if(terrainRiskCache[tk]===undefined)terrainRiskCache[tk]=trackTerrainRisk(site.design,site.origin,site.dir,a.z);score-=terrainRiskCache[tk]*(state.terrainWork?1:3);}validSites++;
+                        var spread=centres.length?Math.min(10,centres.reduce(function(m,c){return Math.min(m,dist(c,site.origin));},999)):0;var bonus=spread*(item.kind.flat?3:1.5);var frontier=futureFrontier(site,a.z);var growth=centres.length&&item.kind.flat?Math.min(site.preCount,5)*2:0;var score=item.score+bonus+growth+(district&&dist(site.anchor,district.p)<=6?75:0)+(item.kind.type===45&&atm.spots.length?Math.min(90,atm.spots.reduce(function(v,g){return v+Math.max(0,20-dist(g,site.origin));},0)):0)-(frontier<2?(2-frontier)*18:0)-site.paths.length*(centres.length?1:2)+site.paths.filter(function(s){return s.queue;}).length*3-(site.queue&&dist(site.queue,site.exit)===1?2:0);var estimated=estimate(item.kind,site.design)+site.paths.length*120+(financing.enabled&&item.kind.flat?(site.portals||[site]).length*400:0),funding=projectFunding(financing,estimated);if(!funding)continue;if(state.profile===1)score-=funding.rank*12;if(state.profile===2&&site.design&&item.kind.cat==='rollercoaster'){var ck=site.design.signature+':'+key(site.origin)+':'+site.dir+':'+a.z;if(crossCache[ck]===undefined)crossCache[ck]=Math.min(12,sharedTrackTiles(site.design,site.origin,site.dir,a.z))*9;score+=crossCache[ck];}if(site.design){var tk=site.design.signature+':'+key(site.origin)+':'+site.dir+':'+a.z;if(terrainRiskCache[tk]===undefined)terrainRiskCache[tk]=trackTerrainRisk(site.design,site.origin,site.dir,a.z);score-=terrainRiskCache[tk]*(state.terrainWork?1:3);}validSites++;
                         if(!bestByType[item.kind.type]||bestByType[item.kind.type].score<score)bestByType[item.kind.type]={score:score,x:site.origin.x,y:site.origin.y,paths:site.paths.length,spread:spread,frontier:frontier};
-                        if(!best||compareBuild({priority:item.priority,score:score},best)<0)best={priority:item.priority,construction:true,action:'ridecreate',args:{rideType:item.kind.type,rideObject:item.object,entranceObject:station?station.index:65535,colour1:0,colour2:0,inspectionInterval:2},label:'Build '+item.kind.name+(site.design&&site.design.library?' ['+site.design.libraryName+']':site.design&&site.design.openTrack?' ['+modeName(site.design.operatingMode)+']':'')+' ('+site.origin.x+', '+site.origin.y+', Z '+a.z+')',kind:item.kind,site:site,z:a.z,key:id,score:score,budget:budget,spread:spread,spatialBonus:bonus,frontier:frontier,growth:growth};
+                        if(!best||(state.profile===0&&funding.rank!==best.fundingRank?funding.rank<best.fundingRank:compareBuild({priority:item.priority,score:score},best)<0))best={fundingRank:funding.rank,finance:funding.finance,priority:item.priority,construction:true,action:'ridecreate',args:{rideType:item.kind.type,rideObject:item.object,entranceObject:station?station.index:65535,colour1:0,colour2:0,inspectionInterval:2},label:'Build '+item.kind.name+(site.design&&site.design.library?' ['+site.design.libraryName+']':site.design&&site.design.openTrack?' ['+modeName(site.design.operatingMode)+']':'')+' ('+site.origin.x+', '+site.origin.y+', Z '+a.z+')',kind:item.kind,site:site,z:a.z,key:id,score:score,budget:funding.budget,spread:spread,spatialBonus:bonus,frontier:frontier,growth:growth};
                     }
         }
         function scanSynchronously(){
@@ -1360,43 +2787,139 @@
             var ai=0,ji=0,ti=0,tasks=[],root=null,a=null,selected=scanItems;
             // Keep a rotating small shortlist per type on each search; all candidates remain eligible.
             var group={};selected=selected.filter(function(item){var g=group[item.kind.type]||(group[item.kind.type]=[]);g.push(item);return true;});
-            selected=[];Object.keys(group).forEach(function(k){var g=group[k],ix=g.length>1?1+(state.cycles-1)%(g.length-1):0;selected.push(g[0]);if(ix)selected.push(g[ix]);});
+            selected=[];Object.keys(group).forEach(function(k){var g=group[k],ix=g.length>1?1+(state.cycles-1)%(g.length-1):0;selected.push(g[0]);if(ix)selected.push(g[ix]);});selected.sort(compareBuild);
+            // Repeated failed rounds rotate the first candidate as well as roots.
+            // Score ranking itself remains unchanged.
+            if(!starter&&state.noSiteRounds%3===2&&selected.length>1){var alternate=selected.findIndex(function(it){return it.kind.type!==selected[0].kind.type&&(selected[0].kind.cat!=='rollercoaster'||it.kind.cat==='rollercoaster');});if(alternate>0)selected=selected.slice(alternate).concat(selected.slice(0,alternate));}
             scan=scan.slice(0,Math.min(scan.length,4));
+            var extra=Math.min(3,Math.floor(state.noSiteRounds/3)),taskBudget=[160,120,80][state.profile]+extra*40,missBudget=[420,320,240][state.profile]+extra*120;
+            var work=null,taskConnections={},ss=null,scoreAt=0,searchStarted=date.ticksElapsed,taskStarted=searchStarted;
             function slice(){
-                var started=Date.now(),operations=0;tileCache={};connectionCache={};
+                var started=Date.now(),completedTasks=0;tileCache={};connectionCache=taskConnections;
                 try{
-                    while(ai<scan.length&&operations<3&&Date.now()-started<6){
+                    while(ai<scan.length){
                         if(!root){root=scan[ai];a=flatPath(elements(root.x,root.y),true,root.z);if(!a){root=null;ai++;continue;}anchors++;}
-                        if(ji>=selected.length){root=null;ai++;ji=ti=0;tasks=[];continue;}
+                        if(ji>=selected.length){root=null;ai++;ji=ti=0;tasks=[];taskConnections={};connectionCache=taskConnections;continue;}
                         var item=selected[ji];if(item.kind.flat&&!station){ji++;continue;}
                         activeDesign=item.design||null;if(!tasks.length){tasks=siteTasks(root,a,p,centres.length>0,true);ti=0;}
-                        if(ti>=tasks.length){ji++;ti=0;tasks=[];continue;}
-                        var task=tasks[ti++];scoreSites(item,a,sites(item.kind,task.anchor,task.d,a,p,root,task.trunk));operations++;
+                        if(ti>=tasks.length){checkedTypes[item.kind.type]=item.kind;ji++;ti=0;tasks=[];continue;}
+                        var task=tasks[ti];if(!work){work=startWork();taskStarted=date.ticksElapsed;}
+                        var result=resumeWork(work,'site/track/path',function(){
+                            if(ss===null)ss=sites(item.kind,task.anchor,task.d,a,p,root,task.trunk);
+                            while(scoreAt<ss.length){workCell('score:'+scoreAt);scoreSites(item,a,[ss[scoreAt]]);scoreAt++;}
+                        });
+                        if(result.done){work=null;ss=null;scoreAt=0;ti++;completedTasks++;if(ti>=tasks.length)checkedTypes[item.kind.type]=item.kind;}
+                        else if(date.ticksElapsed-taskStarted>=taskBudget){
+                            // Abandon this unfinished search ONLY, not the ride or
+                            // the layout. No construction has executed yet.
+                            state.trace.push('Site search time slice exhausted: '+item.kind.name+' at '+key(root)+'; trying next candidate');
+                            work=null;ss=null;scoreAt=0;ji++;ti=0;tasks=[];taskConnections={};connectionCache=taskConnections;
+                        }
+                        if(!result.done||completedTasks>=3||Date.now()-started>=4)break;
                     }
-                    if(ai>=scan.length){var result=finishScan();tileCache=null;connectionCache={};activeDesign=null;state.busy=false;state.lastTick=date.ticksElapsed;onPlan(result);return;}
-                    state.buildNote='Searching ride sites '+(ai+1)+'/'+scan.length+' | '+(ji+1)+'/'+selected.length;
+                    // A workable candidate needn't wait for an exhaustive scan of every
+                    // remaining candidate. Continue ranking briefly, then use the best native-validated plan.
+                    var elapsed=date.ticksElapsed-searchStarted,window=[48,24,12][state.profile];
+                    if(ai>=scan.length||best&&(starter||elapsed>=window)||elapsed>=missBudget){if(!best&&ai<scan.length)state.trace.push('Bounded site search: rotate after '+elapsed+' ticks (unfinished work deferred)');schedulePlanning(finishAsync);return;}
+                    state.buildNote='Sites '+(ai+1)+'/'+scan.length+' | candidate '+(ji+1)+'/'+selected.length+' | '+validSites+' viable | '+elapsed+'/'+missBudget+' ticks';
                     schedulePlanning(slice);
                 }finally{tileCache=null;connectionCache={};activeDesign=null;}
             }
+            var fallbackWork=null,fallbackStage=0,fallbackSteps=null,fallbackStarted=0,fallbackBest=null,coasterExpansion=false;
+            function finishAsync(){tileCache={};try{
+                if(!fallbackSteps){
+                    var alternateCoasters=available.filter(function(it){return it.kind.cat==='rollercoaster';});
+                    coasterExpansion=!!(state.profile===2&&!starter&&!atmOnly&&best&&best.construction&&best.kind.flat&&best.kind.cat!=='rollercoaster'&&alternateCoasters.length&&state.coasterSearchRounds>=2&&!guestPreference().gentle&&!activeArea());
+                    finishScan(true);fallbackSteps=[];
+                    if(coasterExpansion){fallbackBest=best;best=null;fallbackSteps.push('growth','expansion');state.trace.unshift('Coaster access: look for new ground before settling for another flat ride');}
+                    if(!coasterExpansion&&!atmOnly&&!best&&available.length&&(starter||state.cycles%3===1)){
+                        var canPrepare=state.terrainWork&&state.profile>0;
+                        if(starter&&canPrepare)fallbackSteps.push('terrain');
+                        fallbackSteps.push('growth','expansion');
+                        if(!starter&&canPrepare)fallbackSteps.push('terrain');
+                        if(!starter&&!(scoped&&scoped.foundation)&&state.landExpansion&&state.spaceMisses>=[4,3,2][state.profile])fallbackSteps.push('land');
+                    }
+                }
+                if(!best&&fallbackStage<fallbackSteps.length){
+                    var stage=fallbackSteps[fallbackStage],growthItems=coasterExpansion?available.filter(function(it){return it.kind.cat==='rollercoaster';}):available;
+                    if(!fallbackWork){fallbackWork=stage==='growth'?corridorWork(growthItems):startWork();fallbackStarted=date.ticksElapsed;}
+                    var traceBefore=state.trace.slice();
+                    var result=resumeWork(fallbackWork,stage==='land'?'park boundary planning':stage==='terrain'?'terrain planning':stage==='growth'?'district corridor search':'expansion search',function(){
+                        return stage==='land'?landPurchasePlan(available,allScan,p,cashBudget,s):stage==='terrain'?preparationPlan(starter?available.slice(0,2):mobileLibrary()?available.slice(0,1):available,starter?allScan.slice(0,2):mobileLibrary()?allScan.slice(0,1):allScan,p,cashBudget):stage==='growth'?growthRoutePlan(growthItems,allScan,cashBudget):legacyExpansionPlan(growthItems,allScan,p,cashBudget);
+                    });
+                    if(!result.done){state.trace=traceBefore;var age=date.ticksElapsed-fallbackStarted,limit=stage==='growth'?Math.min(360,missBudget):missBudget*2;if(age<limit){state.buildNote=(stage==='land'?'Checking affordable park land':stage==='terrain'?'Checking terrain preparation':stage==='growth'?'Searching land & water districts':'Searching expansion corridors')+' | '+age+'/'+limit+' ticks';schedulePlanning(finishAsync);return;}state.trace.push('Bounded '+stage+' search: '+(stage==='growth'?'checkpoint retained for next expansion round':'deferred')+' after '+age+' ticks');if(stage==='growth')state.trace.push('Growth: '+growthNote);}
+                    best=result.done?result.value:null;if(stage==='growth'&&result.done)corridorPending=null;fallbackStage++;fallbackWork=null;if(!best&&fallbackStage<fallbackSteps.length){schedulePlanning(finishAsync);return;}
+                }
+                if(!best&&fallbackBest)best=fallbackBest;var finalPlan=completeScan();state.busy=false;state.lastTick=date.ticksElapsed;onPlan(finalPlan);
+            }finally{tileCache=null;connectionCache={};activeDesign=null;}}
             state.buildNote='Searching ride sites in small batches';schedulePlanning(slice);return PLAN_PENDING;
         }
-        function finishScan(){
+        function finishScan(deferFallback){
+        if(!best&&anchors&&Object.keys(checkedTypes).length>0)state.spaceMisses++;else if(best)state.spaceMisses=0;
+        if(!best&&!state.dry)Object.keys(checkedTypes).forEach(function(t){if(!bestByType[t])noteAlternative(checkedTypes[t],s,budget,rides);});
+        Object.keys(bestByType).forEach(function(t){delete state.alternativeChecks[t];});
         state.trace.unshift('Site scan: '+n+' tiles; '+anchors+'/'+allAnchors+' anchors; '+scanTypes.length+'/'+types.length+' eligible types scanned; '+validSites+' viable; '+blockedSites+' blocked');
         available.forEach(function(a){var b=bestByType[a.kind.type];state.trace.push(a.kind.name+(b?': best site '+b.x+','+b.y+' score '+b.score+' ('+b.paths+' paths; spread '+b.spread+'; frontier '+b.frontier+')':': no valid site in this scan'));});
+        if(best&&best.finance)state.trace.unshift('Project funding: est '+money(best.finance.estimate)+' | estimated loan '+money(best.finance.expected)+' | loan ceiling '+money(best.finance.loanLimit)+' | keep 1,000 + R&D');
         if(best&&best.construction)state.trace.unshift('Station / access Z '+best.z+' ('+heightClass(best.site.origin,best.z)+')');
         if(best&&best.kind.flat){var qn=best.site.paths.filter(function(s){return s.queue;}).length;state.trace.push('Queue: '+qn+' tiles; target '+queueTarget(best.kind,s.guests)+' (type, guests, style and space)');}
         if(best&&best.kind.tracked){var obj=sceneryObject(),room=budget-estimate(best.kind,best.site.design)-best.site.paths.length*120;if(best.kind.advanced){var metrics=best.site.design.metrics||designMetrics(best.site.design);state.trace.unshift('Chosen design: '+creativityText(metrics,originality(best.kind.type,best.site.design,metrics)));if(best.site.design.physics)state.trace.unshift('Energy check: drop '+best.site.design.physics.drop.toFixed(1)+'m | inversion crest margin '+(best.site.design.physics.margin===null?'n/a':best.site.design.physics.margin.toFixed(1)+'m head')); }best.decor=(state.sceneryMode!==1&&obj&&(state.sceneryMode===2||room>=3000))?obj:null;state.trace.push((best.site.design.library?'Prebuilt ':'Procedural ')+best.site.design.signature+': '+best.site.design.steps.length+' segments; height offset '+best.site.design.height+'; hill '+best.site.design.hill+'; '+(best.site.design.free?'free-form; inversions '+best.site.design.inversions+'; ':best.site.design.special?'inversions '+best.site.design.inversions+'; ':best.site.design.form?'mixed turns; ':'rectangular; ')+(best.site.design.free?'free search '+best.site.design.searchStates+' states; banked '+best.site.design.banked+'; '+best.site.design.features.join(', ')+'; ':'')+(best.decor?'with optional scenery':'without scenery')+' | spare estimated budget '+(isFinite(room)?money(room):'unlimited'));}
         activeDesign=null;
-        if(state.profile===2&&policy.possible&&calendar.allowed)state.coasterSearchRounds=best&&best.kind.cat==='rollercoaster'?0:state.coasterSearchRounds+1;
-        if(!best&&available.length&&state.cycles%3===1)best=expansionPlan(mobileLibrary()?available.slice(0,2):available,mobileLibrary()?allScan.slice(0,2):allScan,p,budget);
-        if(!best&&state.terrainWork&&state.profile>0&&state.cycles%3===1)best=preparationPlan(mobileLibrary()?available.slice(0,1):available,mobileLibrary()?allScan.slice(0,1):allScan,p,budget);
-        state.cursor=(state.cursor+n)%total;state.noSiteRounds=best?0:state.noSiteRounds+1;state.buildNote=best?best.label:'No valid site; rotating height layers / expansion';if(!best)state.trace.unshift('No valid site in current bounded scan ('+state.noSiteRounds+' rounds); next round checks other anchors/types.');return best;
+        if(state.profile===2&&policy.possible&&calendar.allowed){
+            if(best&&best.kind.cat==='rollercoaster')state.coasterSearchRounds=0;
+            else if(best&&best.kind.flat&&state.coasterSearchRounds>=3)state.coasterSearchRounds=2;
+            else state.coasterSearchRounds++;
+        }
+        if(deferFallback)return null;
+        if(!atmOnly&&!best&&available.length&&state.cycles%3===1)best=expansionPlan(available,allScan,p,cashBudget);
+        if(!atmOnly&&!best&&state.terrainWork&&state.profile>0&&state.cycles%3===1)best=preparationPlan(mobileLibrary()?available.slice(0,1):available,mobileLibrary()?allScan.slice(0,1):allScan,p,cashBudget);
+        if(!atmOnly&&!best&&!starter&&!(scoped&&scoped.foundation)&&state.cycles%3===1)best=landPurchasePlan(available,allScan,p,cashBudget,s);
+        return completeScan();
     }
-        return mobileLibrary()&&onPlan&&state.running?scanAsync():scanSynchronously();
+        function completeScan(){state.cursor=(state.cursor+n)%total;state.noSiteRounds=best?0:state.noSiteRounds+1;state.buildNote=best?best.label:!allAnchors?'No owned flat path found; checking other map tiles':'No valid site; rotating height layers / expansion';if(!best)state.trace.unshift('No valid site in current bounded scan ('+state.noSiteRounds+' rounds); next round checks other anchors/types.');return best;
+    }
+        return asyncPlanning?scanAsync():scanSynchronously();
+        } // afterMap
+        function completeMap(){var result=afterMap();if(result!==PLAN_PENDING){state.busy=false;state.lastTick=date.ticksElapsed;onPlan(result);}}
+        if(!asyncPlanning){for(;mapAt<n;mapAt++)discoverTile(mapAt);zonesToSurvey.forEach(surveyZone);Object.keys(state.anchorCache).forEach(checkAnchor);return afterMap();}
+        function mapSlice(){var start=Date.now(),count=0;tileCache={};try{
+            if(viewSeed){viewSearch();state.buildNote='Checking paths near park view';schedulePlanning(mapSlice);return;}
+            if(localAt<localPoints.length){while(localAt<localPoints.length&&count++<48&&Date.now()-start<4)discoverPoint(localPoints[localAt++]);schedulePlanning(mapSlice);return;}
+            if(mapAt<n){while(mapAt<n&&count++<48&&Date.now()-start<4)discoverTile(mapAt++);
+                // Keep finding the first owned path in this same planning round, without
+                // waiting a full AI decision interval after every 512 irrelevant tiles.
+                if(seekPath&&firstAnchorAt<0&&mapAt>=n&&n<total)n=Math.min(total,n+512);
+                if(!quickMap&&seekPath&&firstAnchorAt>=0&&!zonesToSurvey.length){var seed=state.anchorCache[Object.keys(state.anchorCache)[0]];for(var dx=-6;dx<=6;dx+=6)for(var dy=-6;dy<=6;dy+=6)zonesToSurvey.push({x:seed.x+dx,y:seed.y+dy});}
+            }
+            else if(zoneAt<zonesToSurvey.length){surveyZone(zonesToSurvey[zoneAt++]);}
+            else {if(!anchorKeys)anchorKeys=Object.keys(state.anchorCache);while(anchorAt<anchorKeys.length&&count++<48&&Date.now()-start<4)checkAnchor(anchorKeys[anchorAt++]);if(anchorAt===anchorKeys.length){completeMap();return;}}
+            state.buildNote=seekPath&&firstAnchorAt<0?'Finding owned path: '+mapAt+'/'+total+' tiles':'Surveying map '+mapAt+'/'+n+' | zones '+zoneAt+'/'+zonesToSurvey.length;schedulePlanning(mapSlice);
+        }finally{tileCache=null;}}
+        schedulePlanning(mapSlice);return PLAN_PENDING;
+        } // afterCatalog
+        if(!asyncPlanning){for(i=0;i<CATALOG.length;i++)catalogOne(i);return afterCatalog();}
+        var candidateIndexes=[];
+        CATALOG.forEach(function(k,ix){if(!scopedTypes[k.type]||atmOnly&&k.type!==45||!state.atm&&k.type===45)return;if(starter&&starterTypes.indexOf(k)<0)return;candidateIndexes.push(ix);});
+        if(candidateIndexes.length>1){var shift=state.cycles%candidateIndexes.length;candidateIndexes=candidateIndexes.slice(shift).concat(candidateIndexes.slice(0,shift));
+            // Rank at least one ready coaster before the global ranking time limit can
+            // be consumed by lower-priority rides. The staged catalog already rotates types.
+            if(state.profile===2&&!starter&&!guestPreference().gentle)candidateIndexes.sort(function(a,b){
+                var x=CATALOG[a],y=CATALOG[b],xc=x.cat==='rollercoaster',yc=y.cat==='rollercoaster';
+                return Number(yc)-Number(xc)||(xc&&yc?varietyPriority(y,counts[y.type]||0,buildPriority(y,false))-varietyPriority(x,counts[x.type]||0,buildPriority(x,false)):0);
+            });
+        }
+        var catalogAt=0,catalogWork=null,catalogSlices=0,totalRankingSlices=0;
+        function catalogSlice(){var started=Date.now(),count=0;tileCache={};designTarget=savedTarget;designQuota=remainingQuota;try{
+            while(catalogAt<candidateIndexes.length&&count++<8&&Date.now()-started<4){var ix=candidateIndexes[catalogAt],tracked=CATALOG[ix].tracked;if(!tracked){catalogOne(ix);catalogAt++;continue;}
+                if(!catalogWork){catalogWork=startWork();catalogSlices=0;}catalogSlices++;totalRankingSlices++;var traceLength=state.trace.length,availableLength=available.length,res=resumeWork(catalogWork,'candidate ranking',function(){catalogOne(ix);});if(!res.done){state.trace.length=traceLength;available.length=availableLength;if(catalogSlices>=120){state.trace.push("Ranking deferred: "+CATALOG[ix].name);catalogAt++;catalogWork=null;}break;}catalogAt++;catalogWork=null;break;}
+            if(catalogAt===candidateIndexes.length||totalRankingSlices>=240&&available.length){afterCatalog();return;}state.buildNote='Ranking construction types '+catalogAt+'/'+candidateIndexes.length;schedulePlanning(catalogSlice);
+        }finally{remainingQuota=designQuota;designQuota=null;designTarget=null;tileCache=null;}}
+        schedulePlanning(catalogSlice);return PLAN_PENDING;
     }
     function sameTrackType(actual,planned){return actual===planned||(stationPiece(planned)&&stationPiece(actual));}
     function stepParts(site,t){return t.parts.map(function(f){var p=translated(site.origin,rotate(f,site.dir));return {p:p,z:f.z};});}
     function stepMatches(site,z,id,t){return stepParts(site,t).every(function(f){return elements(f.p.x,f.p.y).some(function(e){return e.type==='track'&&e.baseZ===z+f.z&&e.ride===id&&sameTrackType(e.trackType,t.type)&&(!t.lift||typeof e.hasChainLift!=='boolean'||e.hasChainLift)&&(!site.design.nativeImport||((typeof e.isInverted!=='boolean'||e.isInverted===!!(t.flags&2))&&(typeof e.hasChainLift!=='boolean'||e.hasChainLift===!!t.lift)&&(typeof e.colourScheme!=='number'||e.colourScheme===t.colour)&&([99,100].indexOf(t.type)<0||typeof e.brakeBoosterSpeed!=='number'||e.brakeBoosterSpeed===t.brakeSpeed)))&&e.direction===(t.dir+site.dir)%4&&!e.isGhost;});});}
+    function verifyBuiltParts(site,z,id){var w=workCell('built:'+id+':'+site.design.signature);for(var i=w.i||0;i<site.design.steps.length;i++){w.i=i;workCheck();if(!stepMatches(site,z,id,site.design.steps[i]))return false;w.i=i+1;}return true;}
     function verifyCircuit(site,z,id){
         if(site.design.openTrack||site.design.library){var r=findRide(id);if(!r||r.mode!==site.design.operatingMode)return false;}
         var ordered=orderedTrack(site.design);
@@ -1440,19 +2963,21 @@
         return null;
     }
     function reservedAccess(site,p){return (site.paths||[]).some(function(t){return same(t.p,p);})||(site.portals||(site.en?[{en:site.en,ex:site.ex}]:[])).some(function(t){return same(t.en,p)||same(t.ex,p);});}
-    function tileReason(p,z,id){var es=elements(p.x,p.y),g=surface(es);if(!g)return 'no surface / map boundary';if(!g.hasOwnership||g.parkFences)return 'unowned land or fence';if(g.waterHeight&&z<=g.waterHeight)return 'water '+g.waterHeight;
+    function tileReason(p,z,id){var es=elements(p.x,p.y),g=surface(es);if(!g)return 'no surface / map boundary';if(!g.hasOwnership&&!rightsTrackVolume(g,z))return 'unowned land or insufficient construction rights';if(g.waterHeight&&z<=g.waterHeight)return 'water '+g.waterHeight;
         return 'ground Z '+g.baseZ+' slope '+g.slope+' | '+es.filter(function(e){return e.type!=='surface';}).map(function(e){return e.type+' '+e.baseZ+'..'+e.clearanceZ+(e.ride===id?' (own ride)':'');}).join(', ');
     }
     function runConstruction(plan){
+        resetCorridor();
         var round=latestRound(), epoch=state.epoch, generation=state.generation, site=plan.site,z=plan.z,id=null,steps=[],index=0;
-        var attemptMonth=plan.kind.flat?date.monthsElapsed:null;
+        var attemptMonth=null;
         if(site.design&&site.design.nativeImport){var conflict=accessConflict(site,z);if(conflict){state.blocked[plan.key]=state.cycles+24;state.decision='Site changed before construction: '+conflict;event(round,'SITE REJECTED',state.decision);if(round)round.failureSummary=[state.decision,'Design: '+plan.label];outcome(round,'Site rejected before creating ride');refresh();return;}}
-        if(plan.kind.flat&&!consumeAttempt(plan.kind)){state.decision='Ride construction quota reached';outcome(round,'Quota reached');log(state.decision);return;}
+        if(!liveTypeAllowed(plan.kind,plan.budget)){state.decision='Ride type limit or duplicate demand changed';outcome(round,'Type limit');log(state.decision);return;}
+        if(plan.kind.flat&&!quota(date.monthsElapsed,state.profile).allowed){state.decision='Ride construction quota reached';outcome(round,'Quota reached');log(state.decision);return;}
         state.busy=true; var spent=0,activeStep=null,lastNativeTrackReject=null;outcome(round,'Building');event(round,'PLAN',plan.label+' | cap '+(isFinite(plan.budget)?money(plan.budget):'unlimited')); 
-        function alive(){return epoch===state.epoch&&generation===state.generation&&state.running&&supported()&&!context.paused;}
+        function alive(){return epoch===state.epoch&&generation===state.generation&&state.running&&supported()&&!context.paused&&(plan.kind.type===45?state.atm:autoBuild());}
         var accessValidated=false,siteCheckReason=null,completed=false,failed=false,landChanges=0,landJournal={},builtLand={},reroutes=0,avoid=[],landLimit=Math.min(384,Math.max(48,site.design?site.design.steps.length*3:48));
         function rideNow(){return map.rides.filter(function(r){return r.id===id;})[0];}
-        function completeCore(){if(completed)return;completed=true;state.projects++;state.centres.push(site.origin);site.paths.forEach(function(s){if(!s.queue)state.anchorCache[key(s.p)+':'+z]={x:s.p.x,y:s.p.y,z:z};});state.incomplete=null;if(plan.expansionProject){plan.expansionProject.route.forEach(function(t){var a=state.ownedPaths[key(t.p)+':'+t.z];if(a&&a.id===-1){a.id=id;delete a.expires;}});state.expansionProject=null;}clearImportFailure(plan.kind,site.design);recordRide(plan,id,spent,attemptMonth);event(round,'RECOVERY SAFE','Ride built; optional scenery cannot block restart');}
+        function completeCore(){if(completed)return;completed=true;state.projects++;state.alternativeChecks={};state.spaceMisses=0;state.centres.push(site.origin);site.paths.forEach(function(s){if(!s.queue)state.anchorCache[key(s.p)+':'+z]={x:s.p.x,y:s.p.y,z:z};});state.incomplete=null;var district=activeArea();if(district&&district.route.some(function(t){return same(t.p,site.anchor)&&t.z===z;})){(district.route||[]).forEach(function(t){var a=state.ownedPaths[key(t.p)+':'+t.z];if(a&&a.id===-1&&a.district){a.infrastructure=true;delete a.expires;delete a.district;a.orphan=false;}});state.areaPlan={month:district.month};event(round,'DISTRICT USED','New attraction connected to strategic expansion area');}if(plan.expansionProject){plan.expansionProject.route.forEach(function(t){var a=state.ownedPaths[key(t.p)+':'+t.z];if(a&&a.id===-1){a.id=id;delete a.expires;}});state.expansionProject=null;}clearImportFailure(plan.kind,site.design);recordRide(plan,id,spent,attemptMonth);event(round,'RECOVERY SAFE','Ride built; optional scenery cannot block restart');}
         function settle(msg){if(generation!==state.generation)return;state.incomplete=null;state.snapshot=analyse();state.decision=msg;event(round,'RECOVERY',msg);finish();log(msg);}
         function liveLand(p){var g=surface(elements(p.x,p.y));return g?{z:g.baseZ,slope:g.slope}:null;}
         function sameLand(a,b){return !!a&&!!b&&a.z===b.z&&a.slope===b.slope;}
@@ -1489,7 +3014,7 @@
             }nextLeaf();
         }
         function failure(msg){
-            if(failed)return;failed=true;if(plan.expansionProject){plan.expansionProject.route.forEach(function(t){var a=state.ownedPaths[key(t.p)+':'+t.z];if(a&&a.id===-1)a.orphan=true;});state.expansionProject=null;}if(!completed&&generation===state.generation&&plan.kind.tracked)event(round,'DESIGN','Construction failure; no measured design rating recorded');if(landChanges)event(round,'TERRAIN','Project terrain journal: '+Object.keys(landJournal).length+' tiles');if(round){round.failureSummary=['Failed: '+msg,'Design: '+plan.label];if(activeStep){round.failureSummary.push('Action: '+activeStep.name+position(activeStep.args)+(activeStep.trackIndex===undefined?'':' | piece '+(activeStep.trackIndex+1)+'/'+site.design.steps.length+' | type '+activeStep.args.trackType+' | Z '+activeStep.args.z));if(lastNativeTrackReject)round.failureSummary.push('Native error: '+errorText(lastNativeTrackReject));}}
+            if(failed)return;failed=true;if(plan.finance&&plan.finance.borrowed>0){state.failedBorrowMonth=date.monthsElapsed;persistPark();event(round,'LOAN DEFERRED','Failed financed project; further borrowing paused this month; unused cash retained');}if(plan.expansionProject){plan.expansionProject.route.forEach(function(t){var a=state.ownedPaths[key(t.p)+':'+t.z];if(a&&a.id===-1)a.orphan=true;});state.expansionProject=null;}if(!completed&&generation===state.generation&&plan.kind.tracked)event(round,'DESIGN','Construction failure; no measured design rating recorded');if(landChanges)event(round,'TERRAIN','Project terrain journal: '+Object.keys(landJournal).length+' tiles');if(round){round.failureSummary=['Failed: '+msg,'Design: '+plan.label];if(activeStep){round.failureSummary.push('Action: '+activeStep.name+position(activeStep.args)+(activeStep.trackIndex===undefined?'':' | piece '+(activeStep.trackIndex+1)+'/'+site.design.steps.length+' | type '+activeStep.args.trackType+' | Z '+activeStep.args.z));if(lastNativeTrackReject)round.failureSummary.push('Native error: '+errorText(lastNativeTrackReject));}}
             event(round,'FAILED',msg);outcome(round,'Failed: '+msg);state.blocked[plan.key]=state.cycles+(plan.kind.tracked?6:24);if(site.design&&site.design.nativeImport){nativeDesignCooldown[site.design.signature]=state.cycles+6;
                 if(id!==null&&activeStep&&activeStep.name==='trackplace'&&lastNativeTrackReject&&String(msg).indexOf('trackplace:')===0&&String(msg).indexOf('site changed')<0&&String(msg).indexOf('budget')<0&&String(msg).indexOf('verification failed')<0){
                     var delay=recordImportFailure(plan.kind,site.design,site,z,msg);event(round,'DESIGN RETRY','Only this imported layout paused for '+delay+' calendar month(s); same site blocked longer; other layouts remain eligible');
@@ -1519,22 +3044,34 @@
             function changed(phase){var diagnostic=siteCheckReason||(typeof args.x==='number'&&typeof args.y==='number'?tileReason({x:args.x/32,y:args.y/32},args.z===undefined?z:args.z,id):'project validation failed');return name+': site changed ('+phase+')'+position(args)+' | '+diagnostic;}
             function reject(msg){if(optional){event(round,'SKIPPED',msg);done(null);}else failure(msg);}
             if(!guard())return;
-            try{siteCheckReason=null;if(check&&!check()){reject(changed('before query'));return;}
+            var initialWork=slicedRuntime&&plan.kind.tracked&&(name==='ridecreate'||name==='ridesetstatus')?startWork():null;
+            function beforeQuery(){if(!guard())return;try{siteCheckReason=null;if(check){if(initialWork){var res=resumeWork(initialWork,'construction validation',check);if(!res.done){buildContinuation=beforeQuery;return;}if(!res.value){reject(changed('before query'));return;}}else if(!check()){reject(changed('before query'));return;}}
                 event(round,'QUERY',name+position(args));context.queryAction(name,args,function(q){try{
                     if(!guard())return;event(round,'QUOTE',name+' | '+(validResult(q)?quoteText(q):errorText(q)));if(!validResult(q)){if(onNativeReject&&onNativeReject(q))return;reject(name+': '+errorText(q));return;}
+                    function afterQuote(){try{if(!guard())return;
                     siteCheckReason=null;if(check&&!check()){reject(changed('after native quote'));return;}
-                    var cash=park.cash, reserve=PROFILES[state.profile].reserve;
+                    var cash=park.cash, reserve=plan.finance?loanProjectReserve(financeSnapshot()):PROFILES[state.profile].reserve;
                     var cost=q.cost; if(cost===undefined&&(name==='ridecreate'||name==='ridesetstatus'||name==='ridesetsetting'))cost=0;
-                    if(!park.getFlag('noMoney')&&(typeof cost!=='number'||!isFinite(cost)||cash-Math.max(0,cost)<reserve||spent+Math.max(0,cost)>plan.budget)){reject(name+': budget');return;}
+                    if(!park.getFlag('noMoney')){
+                        if(typeof cost!=='number'||!Number.isSafeInteger(cost)||spent+Math.max(0,cost)>plan.budget){reject(name+': budget');return;}
+                        if(cash-Math.max(0,cost)<reserve){
+                            if(plan.finance&&!optional&&name!=='trackremove'){
+                                fundProject(plan,Math.max(0,cost),spent,round,function(){return alive()&&(!check||check());},function(ok,why){if(!guard())return;if(!ok){reject(name+': budget / '+why);return;}action(name,args,check,done,optional,onNativeReject);});return;
+                            }
+                            reject(name+': cash reserve');return;
+                        }
+                    }
                     event(round,'EXECUTE',name+position(args));context.executeAction(name,args,function(r){try{
                         if(epoch!==state.epoch){event(round,'LATE RESULT',name+' | '+(validResult(r)?'accepted':'rejected'));if(generation===state.generation&&name==='ridecreate'&&validResult(r)&&typeof r.ride==='number'){state.incomplete=r.ride;log('Stopped after creation; inspect ride #'+r.ride);}finish();return;}if(!validResult(r)){if(onNativeReject&&onNativeReject(r))return;reject(name+': '+errorText(r));return;}state.actions++;spent+=Math.max(0,typeof r.cost==='number'?r.cost:cost||0);event(round,'OK',name+' | cumulative '+money(spent));done(r);
                     }catch(e){reject(String(e));}});
+                    }catch(e){reject(String(e));}}
+                    if(slicedRuntime&&plan.kind.tracked&&name==='ridesetstatus')buildContinuation=afterQuote;else afterQuote();
                 }catch(e){reject(String(e));}});
-            }catch(e){reject(String(e));}
+            }catch(e){reject(String(e));}}beforeQuery();
         }
-        function allFree(){return (plan.kind.tracked?designFits(site.design,site.origin,site.dir,z):site.footprint.every(function(p){return plan.kind.flat?rideFootFree(p,z):freeGround(p.x,p.y,z);}))&&site.paths.every(function(s){return empty(s.p,z);})&&(!site.en||(empty(site.en,z)&&empty(site.ex,z)))&&(!site.portals||site.portals.every(function(p){return empty(p.en,z)&&empty(p.ex,z);}))&&!!normal(site.anchor,z);}
+        function allFree(){if(id===null&&!liveTypeAllowed(plan.kind,plan.budget)){siteCheckReason='ride type demand or diversity changed';return false;}return (plan.kind.tracked?designFits(site.design,site.origin,site.dir,z):site.footprint.every(function(p){return plan.kind.flat?rideFootFree(p,z):shopFootFree(p,z);}))&&site.paths.every(function(s){return empty(s.p,z);})&&(!site.en||(empty(site.en,z)&&empty(site.ex,z)))&&(!site.portals||site.portals.every(function(p){return empty(p.en,z)&&empty(p.ex,z);}))&&!!normal(site.anchor,z);}
         function addStep(name,args,check,after,optional,terrainParts,trackIndex){steps.push({name:name,args:args,check:check,after:after,optional:optional,terrainParts:terrainParts,trackIndex:trackIndex});}
-        function addTrack(t,i){var p=translated(site.origin,rotate(t,site.dir));addStep('trackplace',{x:p.x*32,y:p.y*32,z:z+t.z,direction:(t.dir+site.dir)%4,ride:id,trackType:t.type,rideType:plan.kind.type,brakeSpeed:t.brakeSpeed||0,colour:t.colour||0,seatRotation:t.seatRotation==null?4:t.seatRotation,trackPlaceFlags:t.flags==null?(t.lift?1:0):t.flags,isFromTrackDesign:!!site.design.nativeImport},function(){return stepParts(site,t).every(function(f){var ok=site.design.library?libraryPartFree(f.p,z+f.z,id):trackPartFree(f.p,z+f.z);if(!ok)siteCheckReason='track footprint '+key(f.p)+' Z '+(z+f.z)+' | '+tileReason(f.p,z+f.z,id);return ok;});},function(){return stepMatches(site,z,id,t);},false,stepParts(site,t).map(function(f){return {p:f.p,z:z+f.z};}),i);}
+        function addTrack(t,i){var p=translated(site.origin,rotate(t,site.dir));addStep('trackplace',{x:p.x*32,y:p.y*32,z:z+t.z,direction:(t.dir+site.dir)%4,ride:id,trackType:t.type,rideType:plan.kind.type,brakeSpeed:t.brakeSpeed||0,colour:t.colour||0,seatRotation:t.seatRotation==null?4:t.seatRotation,trackPlaceFlags:t.flags==null?(t.lift?1:0):t.flags,isFromTrackDesign:!!site.design.nativeImport},function(){return stepParts(site,t).every(function(f){var ok=(!stationPiece(t.type)||(surface(elements(f.p.x,f.p.y))||{}).hasOwnership)&&(site.design.library?libraryPartFree(f.p,z+f.z,id):trackPartFree(f.p,z+f.z));if(!ok)siteCheckReason='track footprint '+key(f.p)+' Z '+(z+f.z)+' | '+tileReason(f.p,z+f.z,id);return ok;});},function(){return stepMatches(site,z,id,t);},false,stepParts(site,t).map(function(f){return {p:f.p,z:z+f.z};}),i);}
 
         function next(){if(!guard())return;
             if(site.design&&site.design.nativeImport&&!accessValidated&&index===site.design.steps.length){
@@ -1554,28 +3091,31 @@
                 if(!trackLandError(result)&&!/obstruct|collision|in the way|intersect|already|in de weg|bezet|bots|kruis/i.test(errorText(result)))return false;
                 reroutes++;avoid=avoid.concat(step.terrainParts);event(round,'REROUTE','Try reconnecting the unfinished circuit at step '+step.trackIndex);
                 restoreLand(stepJournal,function(ok,skip){if(!guard())return;if(skip){failure('Could not restore abandoned track attempt');return;}
-                    var at=step.trackIndex,alternate=alternateTrackRoute(site,z,plan.kind,at,avoid),remove=[];
+                    var at=step.trackIndex,alternate=null,remove=[],wideTried=false;
                     // Try increasingly deep backtracking. The temporary map is used only for planning.
                     // The station stays intact; all real removals are native-query guarded.
                     var originalAt=at,virtual={},back=0,limit=plan.kind.advanced?at-site.design.station:Math.min(at-site.design.station,12);
-                    function search(fn){var saved=tileCache;tileCache=virtual;try{return fn();}finally{tileCache=saved;}}
+                    function search(fn){var saved=tileCache;tileCache=Object.assign({},virtual);try{return fn();}finally{tileCache=saved;}}
+                    function reconnect(minJoin,wide,done){if(!slicedRuntime){alternate=search(function(){return alternateTrackRoute(site,z,plan.kind,at,avoid,minJoin,wide);});done();return;}
+                        var work=startWork();
+                        function part(){if(!guard())return;try{var res=resumeWork(work,'track reconnect',function(){return search(function(){return alternateTrackRoute(site,z,plan.kind,at,avoid,minJoin,wide);});});if(!res.done){later(part);return;}alternate=res.value;later(done);}catch(e){failure('Reconnect search failed: '+String(e));}}
+                        later(part);
+                    }
                     function tryLaunch(){if(alternate||at!==site.design.station||!launchEligible(plan.kind))return;
                         alternate=search(function(){return launchAlternatives(plan.kind,site.design.station).filter(function(d){return d.operatingMode===LAUNCH_MODE&&d.steps.slice(0,at).every(function(t,i){var old=site.design.steps[i];return old.type===t.type&&old.x===t.x&&old.y===t.y&&old.z===t.z&&old.dir===t.dir;})&&d.steps.slice(at).every(function(t){return stepParts(site,t).every(function(f){return trackPartFree(f.p,z+f.z)&&!site.paths.some(function(p){return same(p.p,f.p);})&&(!site.en||!same(site.en,f.p))&&(!site.ex||!same(site.ex,f.p))&&!avoid.some(function(b){return same(b.p,f.p)&&Math.abs(b.z-z-f.z)<48;});});});})[0];});
                         if(alternate)event(round,'REROUTE','Switch to native powered launch instead of closing the circuit');
                     }
                     function attempt(){if(!guard())return;
                         if(alternate){apply();return;}
-                        if(back===0&&plan.kind.advanced){alternate=search(function(){return alternateTrackRoute(site,z,plan.kind,at,avoid,originalAt+1,true);});if(alternate){apply();return;}}
+                        if(back===0&&plan.kind.advanced&&!wideTried){wideTried=true;reconnect(originalAt+1,true,attempt);return;}
                         if(back>=limit){tryLaunch();if(alternate){apply();return;}failure('No safe reconnecting route after '+errorText(result)+'; searched '+back+' own pieces');return;}
                         back++;
-                        var t=site.design.steps[originalAt-back],a=search(function(){return retreatParts(site,z,id,t);});
+                        var t=site.design.steps[originalAt-back],a=search(function(){var retreat=retreatParts(site,z,id,t);if(retreat)retreat.matches.forEach(function(m){virtual[key(m.p)]=elements(m.p.x,m.p.y).filter(function(e){return e!==m.e;});});return retreat;});
                         if(!a){failure('No safe reconnecting route; protected track boundary');return;}
                         a.index=originalAt-back;a.t=t;remove.push(a);
-                        search(function(){a.matches.forEach(function(m){virtual[key(m.p)]=elements(m.p.x,m.p.y).filter(function(e){return e!==m.e;});});});
                         at=originalAt-back;
-                        if(back<=8||back%6===0||back===limit)alternate=search(function(){return alternateTrackRoute(site,z,plan.kind,at,avoid,originalAt+1,back>4&&plan.kind.advanced);});
-                        tryLaunch();
-                        if(alternate)apply();else later(attempt);
+                        function afterReconnect(){if(!guard())return;tryLaunch();if(alternate)apply();else later(attempt);}
+                        if(back<=8||back%6===0||back===limit)reconnect(originalAt+1,back>4&&plan.kind.advanced,afterReconnect);else afterReconnect();
                     }
                     function apply(){
                         function resume(){var tail=steps.slice(index).filter(function(t){return t.trackIndex===undefined;});site.design=alternate;site.footprint=alternate.foot.map(function(f){return translated(site.origin,rotate(f,site.dir));});steps=steps.slice(0,at);index=at;alternate.steps.slice(at).forEach(function(t,i){addTrack(t,at+i);});steps=steps.concat(tail);event(round,'REROUTE VERIFIED','Alternative planned; resume visible build '+(alternate.openTrack?'as powered launch':'toward existing station'));later(next);}
@@ -1583,7 +3123,7 @@
                             function safe(){var r=rideNow();return !!r&&r.status==='closed'&&r.type===plan.kind.type&&emptyRide(r)&&!!retreatParts(site,z,id,a.t);}
                             action('trackremove',args,safe,function(){if(a.matches.some(function(m){return elements(m.p.x,m.p.y).some(function(e){return e.type==='track'&&e.ride===id&&e.baseZ===m.z&&e.trackType===a.type&&e.direction===a.dir&&!e.isGhost;});})){failure('Backtrack removal not verified');return;}event(round,'REROUTE RETREAT','Removed verified unfinished piece '+a.type+' at '+key(a.p));var j=builtLand[a.index]||{};delete builtLand[a.index];restoreLand(j,function(ok,skip){if(skip){failure('Backtrack terrain restoration incomplete');return;}later(retreat);});});
                         }retreat();
-                    }attempt();
+                    }reconnect(undefined,false,attempt);
                 });return true;
             }
             function place(){if(step.terrainParts&&!step.check()){if(rethink({error:1,errorMessage:'Track collision or occupied volume'}))return;}action(step.name,step.args,step.check,done,step.optional,step.terrainParts?recoverLand:null);}
@@ -1633,7 +3173,7 @@
                 addStep('ridesetsetting',{ride:id,setting:0,value:LAUNCH_MODE},modeSafe,function(){var r=rideNow();return !!r&&r.mode===site.design.operatingMode;},true);
                 addStep('ridesetsetting',{ride:id,setting:4,value:14},modeSafe,null,true);}
             addStep('ridesetstatus',{ride:id,status:testing?2:1},function(){
-                if(!(plan.kind.tracked?site.design.steps.every(function(t){return stepMatches(site,z,id,t);}):site.footprint.every(function(p){return ownTrack(p,z,id);}))) {siteCheckReason='missing own track in planned footprint';event(round,'VALIDATION FAILED',siteCheckReason);return false;}
+                if(!(plan.kind.tracked?verifyBuiltParts(site,z,id):site.footprint.every(function(p){return ownTrack(p,z,id);}))) {siteCheckReason='missing own track in planned footprint';event(round,'VALIDATION FAILED',siteCheckReason);return false;}
                 var stationIssue=nativeStationConflict(site,z,id);if(stationIssue){siteCheckReason=stationIssue;event(round,'VALIDATION FAILED',siteCheckReason);return false;}
                 if(!site.paths.every(function(s){var e=pathElement(s.p,z);return !!e&&e.isQueue===!!s.queue&&linked(s.prev,s.p,s.d,z);})){siteCheckReason='path or queue linkage changed';event(round,'VALIDATION FAILED',siteCheckReason);return false;}
                 if(plan.kind.tracked&&!verifyCircuit(site,z,id)){siteCheckReason='TrackIterator: circuit could not be verified at map '+(site.origin.x*32)+','+(site.origin.y*32);event(round,'VALIDATION FAILED',siteCheckReason);return false;}
@@ -1648,38 +3188,48 @@
                 });
             }
         }
-        function tryAlternateAccess(originalConflict){
+        function tryAlternateAccess(originalConflict){connectionCache={};
             var root=site.anchor,a=flatPath(elements(root.x,root.y),true,z);
             if(!a){failure('ACCESS BLOCKED: '+originalConflict+' | original normal path missing');return;}
-            var tasks=siteTasks(root,a,PROFILES[state.profile],true,false),at=0;
+            var tasks=siteTasks(root,a,PROFILES[state.profile],true,false),at=0,work=null,connections={};
             function pass(){if(!guard())return;var chosen=null;
                 for(var n=0;n<(slicedRuntime?1:tasks.length)&&at<tasks.length&&!chosen;n++){
-                    var t=tasks[at++];activeDesign=site.design;accessReplan={origin:site.origin,dir:site.dir,id:id};
-                    try{var ss=sites(plan.kind,t.anchor,t.d,a,PROFILES[state.profile],root,t.trunk);chosen=ss.filter(function(s){return !accessConflict(s,z)&&!nativeStationConflict(Object.assign({},s,{design:site.design}),z,id);})[0]||null;}
-                    finally{activeDesign=null;accessReplan=null;}
+                    var t=tasks[at];activeDesign=site.design;accessReplan={origin:site.origin,dir:site.dir,id:id};
+                    try{if(slicedRuntime){if(!work)work=startWork();connectionCache=connections;tileCache={};var result=resumeWork(work,'alternate access',function(){return sites(plan.kind,t.anchor,t.d,a,PROFILES[state.profile],root,t.trunk);});if(!result.done)break;var ss=result.value;work=null;}else var ss=sites(plan.kind,t.anchor,t.d,a,PROFILES[state.profile],root,t.trunk);
+                        at++;chosen=ss.filter(function(s){return !accessConflict(s,z)&&!nativeStationConflict(Object.assign({},s,{design:site.design}),z,id);})[0]||null;}
+                    finally{activeDesign=null;accessReplan=null;connectionCache={};tileCache=null;}
                 }
                 if(chosen){chosen.design=site.design;site=chosen;plan.site=chosen;steps=steps.slice(0,index);addAfterTrackSteps();event(round,'ACCESS REPLAN VERIFIED','New entrance, exit and paths for same ride #'+id);if(slicedRuntime)buildContinuation=next;else next();return;}
                 if(at<tasks.length){if(slicedRuntime)buildContinuation=pass;else pass();return;}
                 failure('ACCESS BLOCKED: '+originalConflict+' | no alternate access to completed station');
             }pass();
         }
-        action('ridecreate',plan.args,allFree,function(result){
+        function beginBuild(){
+            if(!guard())return;
+            if(!allFree()){failure('Site changed before construction / financing');return;}
+            if(plan.kind.flat){if(!consumeAttempt(plan.kind)){failure('Ride construction quota reached');return;}attemptMonth=date.monthsElapsed;}
+            action('ridecreate',plan.args,allFree,function(result){
             if(typeof result.ride!=='number'){event(round,'FAILED','No ride ID returned');outcome(round,'Failed');finish();stop('ridecreate returned no ride ID; inspect park.');return;}id=result.ride;state.incomplete=id;
             event(round,'RIDE ID','#'+id);if(site.design&&site.design.library)event(round,'DESIGN','Local '+site.design.librarySource+' / '+site.design.libraryName);if(site.design&&site.design.openTrack)event(round,'DESIGN','Open '+modeName(site.design.operatingMode)+'; '+site.design.steps.length+' track pieces; mode '+site.design.operatingMode);log('Building '+plan.kind.name+' #'+id);
             if(plan.kind.tracked){
                 site.design.steps.forEach(addTrack);
             }else{
-            addStep('trackplace',{x:site.origin.x*32,y:site.origin.y*32,z:z,direction:site.dir,ride:id,trackType:plan.kind.piece,rideType:plan.kind.type,brakeSpeed:0,colour:0,seatRotation:4,trackPlaceFlags:0,isFromTrackDesign:false},function(){return site.footprint.every(function(p){return plan.kind.flat?rideFootFree(p,z):freeGround(p.x,p.y,z);});},function(){return site.footprint.every(function(p){return ownTrack(p,z,id);});});
+            addStep('trackplace',{x:site.origin.x*32,y:site.origin.y*32,z:z,direction:site.dir,ride:id,trackType:plan.kind.piece,rideType:plan.kind.type,brakeSpeed:0,colour:0,seatRotation:4,trackPlaceFlags:0,isFromTrackDesign:false},function(){return site.footprint.every(function(p){return plan.kind.flat?rideFootFree(p,z):shopFootFree(p,z);});},function(){return site.footprint.every(function(p){return ownTrack(p,z,id);});});
             }
 
             addAfterTrackSteps();
             if(site.design&&site.design.openTrack&&site.design.operatingMode===REVERSE_MODE){action('ridesetsetting',{ride:id,setting:0,value:REVERSE_MODE},function(){var r=rideNow();return !!r&&r.status==='closed'&&emptyRide(r);},function(){if(!rideNow()||rideNow().mode!==REVERSE_MODE){failure('Reverse mode not verified');return;}if(slicedRuntime)buildContinuation=next;else next();});}else if(slicedRuntime)buildContinuation=next;else next();
         });
+        }
+        if(plan.finance&&!park.getFlag('noMoney')){
+            if(!allFree()){failure('Site changed before financing');return;}
+            fundProject(plan,plan.finance.estimate,0,round,function(){return alive()&&allFree()&&(!plan.kind.flat||quota(date.monthsElapsed,state.profile).allowed);},function(ok,why){if(!guard())return;if(!ok){failure('Project funding deferred: '+why);return;}beginBuild();});
+        }else beginBuild();
     }
     // Adaptive Track Review & conservative asset cleanup. Ownership is park-local and persisted.
-    function findRide(id){return map.rides.filter(function(r){return r.id===id;})[0];}
+    function findRide(id){if(typeof map.getRide==="function")return map.getRide(id);return map.rides.filter(function(r){return r.id===id;})[0];}
     function recordRide(plan,id,cost,attemptMonth){var r=findRide(id);if(!r||!plan.kind.tracked)return;
-        if(plan.kind.advanced)rememberLayout(r.type,plan.site.design);
+        if(plan.kind.advanced||flexibleTrack(plan.kind))rememberLayout(r.type,plan.site.design);
         var savedSite=JSON.parse(JSON.stringify(plan.site));
         state.ownedRides[id]={id:id,type:r.type,name:r.name,built:r.buildDate,site:savedSite,z:plan.z,design:savedSite.design,
             attemptMonth:attemptMonth,replacement:plan.kind.cat==='rollercoaster'&&(state.coasterSlots.pending||0)>Object.keys(state.ownedRides).filter(function(k){return state.ownedRides[k].replacement;}).length,fingerprint:rideFingerprint(plan.site,id),watch:{last:-1,heads:{},warnings:warningSnapshot(id)},cost:cost,cat:plan.kind.cat,tick:date.ticksElapsed,month:date.monthsElapsed,lastSample:-1,poor:0,reviewed:false,retire:false,customers:r.totalCustomers,profit:r.totalProfit};persistPark();}
@@ -1743,11 +3293,11 @@
     function learnTestFailure(a,r,f){if(a.failureLearned)return;a.failureLearned=true;learn(a.type,a.design,0,true,r);if(thrillRide(a))rejectLayout(a.type,a.design);a.reviewed=true;a.retire=true;if(f.physics){var cache=freeDesignCache[a.type+':'+state.profile];if(cache)cache.round=-1000;var p=state.physicsFeedback[a.type]||(state.physicsFeedback[a.type]={});p.stalls=(p.stalls||0)+1;p.failedHill=a.design.hill;p.failedInversions=a.design.inversions||0;delete state.designGoals[a.type];}state.trace.push('LEARN FAILED TEST '+a.design.signature+' | '+f.reason+' | '+(f.physics?'increase energy margin; fewer consecutive inversions':'avoid repeating unverified variant'));persistPark();}
 
     function extreme(rv){return rv.some(function(v){return v>RATING_CAP;});}
-    function demanding(rv){return rv[1]>900||rv[2]>650;}
-    function ratingTargets(a){return a.cat==='rollercoaster'?[[450,300],[550,450],[700,600]][state.profile]:[350,150];}
-    function tooSoft(a,rv){var target=ratingTargets(a);return thrillRide(a)&&(rv[0]<target[0]||rv[1]<target[1]);}
+    function demanding(rv){var pref=guestPreference();return rv[1]>(pref.gentle?pref.limit+100:900)||rv[2]>(pref.gentle?400:650);}
+    function ratingTargets(a){var pref=guestPreference(),o=scenarioObjective();if(pref.gentle)return [a.cat==='rollercoaster'?(objectiveCoaster(o)?o.type==='10RollercoastersLength'?700:600:250):150,0];return a.cat==='rollercoaster'?[[450,300],[550,450],[700,600]][state.profile]:[350,150];}
+    function tooSoft(a,rv){if(guestPreference().gentle)return false;var target=ratingTargets(a);return thrillRide(a)&&(rv[0]<target[0]||rv[1]<target[1]);}
     // Catastrophically low measured coasters are failed designs, not merely below a target.
-    function veryWeak(a,rv){return a.cat==='rollercoaster'&&!demanding(rv)&&(rv[0]<200||rv[1]<150);}
+    function veryWeak(a,rv){return a.cat==='rollercoaster'&&!demanding(rv)&&(rv[0]<200||!guestPreference().gentle&&rv[1]<150);}
     function learnWeak(a,r,rv){if(a.weakLearned)return;a.weakLearned=true;a.reviewed=true;a.retire=true;learn(a.type,a.design,0,true,r);rejectLayout(a.type,a.design);var oldGoal=state.designGoals[a.type];if(!oldGoal||!oldGoal.severe||oldGoal.hill<a.design.hill)state.designGoals[a.type]={direction:'higher',hill:a.design.hill,inversions:a.design.inversions||0,severe:true};var cache=freeDesignCache[a.type+':'+state.profile];if(cache)cache.round=-1000;state.trace.push('UPGRADE NOW #'+a.id+': very low ratings '+rv.join('/')+'; reject original layout, prefer stronger lift / different inversions');persistPark();}
 
     // Hard quality failures are independent of ride status and previous positive reviews.
@@ -1772,7 +3322,7 @@
     function emptyRide(r){return r.isEmpty!==false&&!(typeof r.guestCount==='number'&&r.guestCount!==0)&&(r.isEmpty===true||r.guestCount===0);}
     function recoveryBlock(a,r,exact){return (!exact?'ownership/geometry not verified; ':'')+(!state.autoDemolish?'automatic removal disabled; ':'')+(!emptyRide(r)?'occupancy unverified or occupied (isEmpty='+String(r.isEmpty)+', guestCount='+String(r.guestCount)+'); ':'');}
     function pathRemovalReason(a){
-        if(!a.orphan)return 'not orphaned';var es=elements(a.p.x,a.p.y),e=es.filter(function(t){return t.type==='footpath'&&!t.isGhost&&t.baseZ===a.z;})[0],g=surface(es);
+        if(a.foundation||a.infrastructure)return 'permanent park access';if(!a.orphan)return 'not orphaned';var es=elements(a.p.x,a.p.y),e=es.filter(function(t){return t.type==='footpath'&&!t.isGhost&&t.baseZ===a.z;})[0],g=surface(es);
         if(!g||!g.hasOwnership||g.parkFences)return 'unowned land or fence';
         if(!e)return 'path absent';
         if(e.isQueue!==a.queue||e.object!==a.object||e.surfaceObject!==a.surface||e.railingsObject!==a.rail||(a.slope!==undefined?a.slope!==e.slopeDirection:e.slopeDirection!==null))return 'path identity changed';
@@ -1847,9 +3397,14 @@
                     });});});});
     }
     function maintenanceKey(action,args){return action+':'+JSON.stringify(args);}
-    function maintenancePlan(s,manual,urgentOnly){var choices=[],alerts=[];function propose(a,action,args,label,score,reason){var k=maintenanceKey(action,args);if(state.maintenanceRetry[k]>date.ticksElapsed){var msg='Maintenance cooldown: '+label+' | '+(state.maintenanceErrors[k]||'retry pending');state.trace.push(msg);if(a.retire)alerts.push(msg);return;}choices.push({maintenance:true,asset:a,action:action,args:args,label:label,score:score,reason:reason});}
+    var reviewOffset=0,urgentOffset=0;
+    function maintenancePlan(s,manual,urgentOnly){if(!autoReview())return null;var choices=[],alerts=[];function propose(a,action,args,label,score,reason){var k=maintenanceKey(action,args);if(state.maintenanceRetry[k]>date.ticksElapsed){var msg='Maintenance cooldown: '+label+' | '+(state.maintenanceErrors[k]||'retry pending');state.trace.push(msg);if(a.retire)alerts.push(msg);return;}choices.push({maintenance:true,asset:a,action:action,args:args,label:label,score:score,reason:reason});}
         if(state.selfReview){map.rides.forEach(function(r){var kind=CATALOG.filter(function(k){return k.type===r.type&&k.cat==='rollercoaster';})[0],rv=rating(r);if(kind&&!state.ownedRides[r.id]&&rv&&(extreme(rv)||veryWeak({cat:'rollercoaster'},rv))){var msg='Unregistered coaster #'+r.id+' '+r.name+' E/I/N '+ratingText(rv)+'; protected (no saved AI ownership)';state.trace.push(msg);alerts.push(msg);}});}
-        if(state.selfReview)Object.keys(state.ownedRides).forEach(function(k){var a=state.ownedRides[k],r=findRide(a.id),rv=r?rating(r):null,badQuality=qualityFailure(a,rv);if(urgentOnly&&(!r||r.status!=='testing'&&!a.retire&&r.status!=='closed'&&!badQuality&&!a.repairAwait&&!a.repairJournal&&!a.repairProtected))return;if(!sameRide(a,r)){state.trace.push('Review #'+a.id+': identity mismatch ('+identityDetails(a,r)+'); demolition protected');
+        var reviewKeys=Object.keys(state.ownedRides);
+        if(slicedRuntime&&!manual&&reviewKeys.length>4){var urgent=[],normalKeys=[];reviewKeys.forEach(function(k){var a=state.ownedRides[k],r=findRide(a.id);if(!r||r.status==='testing'||r.status==='closed'||a.retire||a.repairAwait||a.repairJournal||a.repairProtected||qualityFailure(a,rating(r)))urgent.push(k);else normalKeys.push(k);});
+            function rotateReview(keys,offset,n){if(!keys.length)return [];var at=offset%keys.length;return keys.slice(at).concat(keys.slice(0,at)).slice(0,n);}
+            reviewKeys=rotateReview(urgent,urgentOffset,4);urgentOffset+=reviewKeys.length;if(!urgentOnly){var batch=rotateReview(normalKeys,reviewOffset,4);reviewOffset+=batch.length;reviewKeys=reviewKeys.concat(batch);}}
+        if(state.selfReview)reviewKeys.forEach(function(k){var a=state.ownedRides[k],r=findRide(a.id),rv=r?rating(r):null,badQuality=qualityFailure(a,rv);if(urgentOnly&&(!r||r.status!=='testing'&&!a.retire&&r.status!=='closed'&&!badQuality&&!a.repairAwait&&!a.repairJournal&&!a.repairProtected))return;if(!sameRide(a,r)){state.trace.push('Review #'+a.id+': identity mismatch ('+identityDetails(a,r)+'); demolition protected');
                 if(!r||r.status!=='testing'||!openingIdentity(a,r)){state.trace.push('Opening blocked: recorded station/portals or ride type unavailable');if(badQuality||a.retire)alerts.push('Recovery #'+a.id+' blocked: '+ownershipIssue(a,r));return;}
                 state.trace.push('Opening identity verified by recorded station and portals; native opening allowed');}
             var issue=ownershipIssue(a,r),exact=!issue;var observed=null;
@@ -1915,23 +3470,23 @@
                     var delta=r.totalCustomers-a.customers,profit=r.totalProfit-a.profit,poor=(!s.noMoney&&delta<5&&profit<0)||(typeof r.downtime==='number'&&r.downtime>=35&&(s.noMoney?delta<5:profit<0));
                     var excessiveDemand=demanding(rv)&&delta<5;
                     a.harsh=excessiveDemand?(a.harsh||0)+1:0;
-                    if(a.harsh>=2&&state.autoDemolish){a.retire=true;if(thrillRide(a))state.designGoals[a.type]={direction:'lower',hill:a.design.hill,inversions:a.design.inversions||0};state.trace.push('DOWNGRADE: high intensity/nausea and fewer than 5 customers in two observations; prefer fewer inversions / calmer design');}
+                    if(a.harsh>=2&&state.autoDemolish&&!objectiveQualified(r,scenarioObjective())){a.retire=true;if(thrillRide(a))state.designGoals[a.type]={direction:'lower',hill:a.design.hill,inversions:a.design.inversions||0};state.trace.push('DOWNGRADE: high intensity/nausea and fewer than 5 customers in two observations; prefer fewer inversions / calmer design');}
                     var soft=tooSoft(a,rv)&&!demanding(rv);a.soft=soft?(a.soft||0)+1:0;
-                    if(a.soft>=2&&state.autoDemolish){var kind=CATALOG.filter(function(k){return k.type===a.type;})[0];var options=kind?designOptions(kind,projectBudget(s)):[];if(options.some(function(o){return goalMatch(o.design,{direction:'higher',hill:a.design.hill,inversions:a.design.inversions||0});})){a.retire=true;state.designGoals[a.type]={direction:'higher',hill:a.design.hill,inversions:a.design.inversions||0};state.trace.push('UPGRADE: soft coaster/water ride; prefer higher lift or more inversions');}}
+                    if(a.soft>=2&&state.autoDemolish&&!objectiveQualified(r,scenarioObjective())&&!ratingRisk()){var kind=CATALOG.filter(function(k){return k.type===a.type;})[0];var options=kind?designOptions(kind,projectBudget(s)):[];if(options.some(function(o){return goalMatch(o.design,{direction:'higher',hill:a.design.hill,inversions:a.design.inversions||0});})){a.retire=true;state.designGoals[a.type]={direction:'higher',hill:a.design.hill,inversions:a.design.inversions||0};state.trace.push('UPGRADE: soft coaster/water ride; prefer higher lift or more inversions');}}
                     a.poor=poor?a.poor+1:0;a.lastSample=date.monthsElapsed;a.customers=r.totalCustomers;a.profit=r.totalProfit;
-                    learn(a.type,a.design,Math.max(0,Math.min(100,score+(!s.noMoney&&profit>0?10:0)-(poor||excessiveDemand?35:0))),poor||excessiveDemand);if(a.poor>=3)a.retire=true;state.trace.push('LEARN monthly '+a.design.signature+' | customers '+delta+' | profit '+profit+' | '+(poor?'poor':'acceptable'));
+                    learn(a.type,a.design,Math.max(0,Math.min(100,score+(!s.noMoney&&profit>0?10:0)-(poor||excessiveDemand?35:0))),poor||excessiveDemand);if(a.poor>=3&&!objectiveQualified(r,scenarioObjective())&&!ratingRisk())a.retire=true;state.trace.push('LEARN monthly '+a.design.signature+' | customers '+delta+' | profit '+profit+' | '+(poor?'poor':'acceptable'));
                 }
                 state.trace.push('Review #'+a.id+' poor monthly samples '+a.poor+'/3');
-                if(a.retire&&state.autoDemolish&&emptyRide(r))propose(a,'ridesetstatus',{ride:a.id,status:0},'Close poor AI ride #'+a.id,250,extreme(rv)?'Rating above hard cap 13.00':a.harsh>=2?'High intensity/nausea and repeated low demand':tooSoft(a,rv)?'Soft thrill ride: replace with stronger design':'Repeated poor operating results');
+                if(a.retire&&state.autoDemolish&&emptyRide(r)&&(!objectiveQualified(r,scenarioObjective())||extreme(rv)))propose(a,'ridesetstatus',{ride:a.id,status:0},'Close poor AI ride #'+a.id,250,extreme(rv)?'Rating above hard cap 13.00':a.harsh>=2?'High intensity/nausea and repeated low demand':tooSoft(a,rv)?'Soft thrill ride: replace with stronger design':'Repeated poor operating results');
             }else if(r.status==='closed'){if(a.retire&&state.autoDemolish&&emptyRide(r))propose(a,'ridedemolish',{ride:a.id,modifyType:0},'Remove retired AI ride #'+a.id,290,'Closed, empty and still matches own design');}
         });
-        var pathBlocks={};if(state.pathCleanup)Object.keys(state.ownedPaths).forEach(function(k){var a=state.ownedPaths[k];if(a.orphan&&!pathElement(a.p,a.z)){if(!manual&&!state.dry){delete state.ownedPaths[k];delete state.anchorCache[k];}return;}if(a.id===-1&&typeof a.expires==='number'&&date.ticksElapsed>=a.expires&&!state.expansionProject&&!manual&&!state.dry)a.orphan=true;if(a.orphan){var why=pathRemovalReason(a);if(!why)propose(a,'footpathremove',{x:a.p.x*32,y:a.p.y*32,z:a.z},'Remove orphan AI path '+key(a.p),245,'Unused leaf; native removal includes attached path additions');else pathBlocks[why]=(pathBlocks[why]||0)+1;}});
+        var pathBlocks={},protectedDistrict=activeArea();if(state.pathCleanup)Object.keys(state.ownedPaths).forEach(function(k){var a=state.ownedPaths[k];if(a.orphan&&!pathElement(a.p,a.z)){if(!manual&&!state.dry){delete state.ownedPaths[k];delete state.anchorCache[k];}return;}if(a.id===-1&&!a.foundation&&!a.infrastructure&&typeof a.expires==='number'&&date.ticksElapsed>=a.expires&&!state.expansionProject&&!(a.district&&protectedDistrict)&&!manual&&!state.dry)a.orphan=true;if(a.orphan){var why=pathRemovalReason(a);if(!why)propose(a,'footpathremove',{x:a.p.x*32,y:a.p.y*32,z:a.z},'Remove orphan AI path '+key(a.p),245,'Unused leaf; native removal includes attached path additions');else pathBlocks[why]=(pathBlocks[why]||0)+1;}});
         if(Object.keys(pathBlocks).length)state.trace.push('Orphan paths deferred: '+Object.keys(pathBlocks).map(function(k){return k+' '+pathBlocks[k];}).join(' | '));
         choices.sort(function(a,b){return b.score-a.score;});choices.forEach(function(c){state.trace.push('Maintenance '+c.label+': '+c.reason);});
         if(!manual&&!state.dry){var report=alerts.slice(0,20);if(JSON.stringify(report)!==JSON.stringify(state.recoveryReport)){state.recoveryReport=report;refreshMonitor();}}
         return choices[0]||null;
     }
-    function runMaintenance(plan){if(plan.action==='trackrepair'){try{runTrackRepair(plan);}catch(e){plan.asset.repairProtected=true;persistPark();finish();log('Repair error; protected: '+String(e));}return;}var round=latestRound(),epoch=state.epoch,generation=state.generation,a=plan.asset;state.busy=true;outcome(round,'Maintenance');
+    function runMaintenance(plan){if(plan.action==='trackrepair'||plan.action==='footpathremove'||plan.action==='ridedemolish')resetCorridor();if(plan.action==='trackrepair'){try{runTrackRepair(plan);}catch(e){plan.asset.repairProtected=true;persistPark();finish();log('Repair error; protected: '+String(e));}return;}var round=latestRound(),epoch=state.epoch,generation=state.generation,a=plan.asset;state.busy=true;outcome(round,'Maintenance');
         function allowed(){if(epoch!==state.epoch||generation!==state.generation||!state.running||!supported()||context.paused||state.dry)return false;
             if(plan.action==='footpathremove')return state.pathCleanup&&pathRemovable(a);
             var r=findRide(a.id);if(!state.selfReview||!r)return false;
@@ -1954,28 +3509,37 @@
 
     // Decision Engine: compare scored candidates; explain funding, eligibility and final choice.
     function decide(s, manual, onPlan) {
-        state.trace=[(localTracks?'Local track library: '+localTracks.designs.length+' candidates; '+localTracks.decoded+' source designs analysed'+(localTracks.designs.length?'':' (statistics only; local library not loaded)'):'Local track library not installed')+' | '+['Mixed','Prebuilt','Adaptive','Procedural'][state.trackSource]+' | '+(state.legacyTracks?'track building enabled':'track building disabled')];var b=projectBudget(s),p=PROFILES[state.profile];
-        state.budgetNote='Project cap '+(s.noMoney?'unlimited':money(b))+' | reserve '+money(p.reserve);if(!s.noMoney)state.trace.push('Budget: '+Math.round(p.share*100)+'% of cash after reserve & R&D');
-        state.trace.push('Cash '+money(s.cash)+' | loan '+money(s.loan)+' | guests '+s.guests+' | rating '+s.rating);
+        if(!manual&&!state.dry)observeGrowth();
+        state.trace=[(localTracks?'Local track library: '+localTracks.designs.length+' candidates; '+localTracks.decoded+' source designs analysed'+(localTracks.designs.length?'':' (statistics only; local library not loaded)'):'Local track library not installed')+' | '+['Mixed','Prebuilt','Adaptive','Procedural'][state.trackSource]+' | '+(state.legacyTracks?'track building enabled':'track building disabled')];var b=projectBudget(s),p=PROFILES[state.profile],credit=loanPlanning(s,b);
+        state.budgetNote='Project cap '+(s.noMoney?'unlimited':money(b))+(credit.enabled?' | with credit '+money(credit.budget):' | reserve '+money(p.reserve));if(!s.noMoney)state.trace.push('Budget: '+Math.round(p.share*100)+'% of cash after reserve & R&D');
+        state.trace.push('Cash '+money(s.cash)+' | loan '+money(s.loan)+' | guests '+s.guests+' | rating '+s.rating);state.trace.push('Borrowing: '+(!autoLoans()||!state.borrowing?'disabled':s.noMoney?'no-money park':money(credit.room)+' available per project')+' | candidate cap '+(isFinite(credit.budget)?money(credit.budget):'unlimited'));if(state.lastBorrowMonth===s.month)state.trace.push('Repayment held: project borrowed this month');if(state.lastRepayMonth===s.month)state.trace.push('Borrowing held: repaid this month');if(state.failedBorrowMonth===s.month)state.trace.push('Borrowing held: failed financed project this month');if(state.moneyCheatPending)state.trace.push('Detected money cheat: full balance override when affordable');
         state.trace.push(quotaText());if(designJob)state.trace.push('Design search running in slices: '+designJob.job.progress());if(state.storageError)state.trace.push('WARNING: park storage unavailable; persistence not guaranteed');
         state.trace.push('Style '+p.name+' | R&D cap '+FUND_NAMES[p.researchMax]+' | free-cash threshold 12%');
-        var candidates=[],st=state.staffing?staffingPlan(s):null,fin=state.finance?financePlan(s):null,rnd=researchPlan(s),op=parkPlan(s);
-        state.trace.push('Staff: '+(!state.staffing?'disabled':st?st.label:'no eligible hire (target, park or reserve)'));
-        state.trace.push('Loan: '+(!state.finance?'disabled':fin?fin.label:'no eligible repayment (loan, month or reserve)'));
-        state.trace.push('Park control: '+(!state.parkControl?'disabled':op?op.label:'no opening/closing condition met'));
-        state.trace.push('R&D action: '+(!state.research?'disabled':rnd?rnd.label:'no funding/priority change needed or API unavailable'));
-        var care=maintenancePlan(s,manual);if(care&&care.score>=240){state.trace.unshift('PRIORITY RECOVERY / TEST: '+care.label+' | '+care.reason);return care;}if(care)candidates.push(care);if(fin){state.trace.unshift('PRIORITY FINANCE: '+fin.label);fin.score=280;return fin;}if(!state.building)state.trace.push('Build: disabled');
-        if(st){st.score=state.profile===2?260:120;candidates.push(st);}if(rnd){if(state.profile===2)rnd.score=rnd.score===110?265:230;candidates.push(rnd);}if(op){if(state.profile===2)op.score=270;candidates.push(op);}
-        function finishDecision(build){if(build)candidates.push(build);
+        state.trace.push('Mobile search: '+perf.slices+' slices | last '+perf.last+' ms | peak '+perf.peak+' ms | >8 ms '+perf.over);state.trace.push(modulesText());var candidates=[],st=staffingPlan(s),fin=autoLoans()&&state.finance?financePlan(s):null,rnd=researchPlan(s),op=parkPlan(s),risk=ratingRisk(),ad=marketingPlan(s);
+        state.trace.push('Marketing: '+(!state.marketing?'disabled':s.noMoney?'no-money park':park.getFlag('forbidMarketingCampaigns')?'forbidden by scenario':ad?ad.label:'no eligible campaign (demand, active campaigns, reserve or rating)'));
+        state.trace.push('Staff: '+(!state.autonomous||!state.staffing?'disabled':st?st.label:'no eligible hire (target, park or reserve)'));
+        state.trace.push('Loan: '+(!autoLoans()||!state.finance?'disabled':fin?fin.label:'no eligible repayment (loan, month or reserve)'));
+        state.trace.push('Park control: '+(!state.autonomous||!state.parkControl?'disabled':op?op.label:'no opening/closing condition met'));
+        state.trace.push('R&D action: '+(!state.autonomous||!state.research?'disabled':rnd?rnd.label:'no funding/priority change needed or API unavailable'));
+        var care=maintenancePlan(s,manual);if(care&&care.score>=240){state.trace.unshift('PRIORITY RECOVERY / TEST: '+care.label+' | '+care.reason);return care;}if(care)candidates.push(care);if(risk===2&&st){st.score=310;state.trace.unshift('PRIORITY RATING PROTECTION: '+st.label);return st;}if(risk===2){var relief=pricePlan(s);if(relief){state.trace.unshift('PRIORITY RATING: '+relief.label);return relief;}}if(fin){state.trace.unshift('PRIORITY FINANCE: '+fin.label);fin.score=280;return fin;}if(op&&onPlan&&!manual&&slicedRuntime&&state.running){state.trace.unshift('PRIORITY PARK CONTROL: '+op.label);return op;}if(!autoBuild())state.trace.push('General construction: disabled');
+        if(manual||!autoBuild()&&!state.atm){var pr=pricePlan(s);if(pr)return pr;}
+        if(ad&&ad.score>=270){state.trace.unshift('PRIORITY GUEST OBJECTIVE: '+ad.label+' | '+ad.reason);return ad;}if(ad)candidates.push(ad);if(st){st.score=state.profile===2?260:120;candidates.push(st);}if(rnd){if(state.profile===2)rnd.score=rnd.score===110?265:230;candidates.push(rnd);}if(op){if(state.profile===2)op.score=270;candidates.push(op);}
+        function finishDecision(build){
+        if(build&&onPlan&&!manual&&slicedRuntime&&state.running&&catalogState&&!catalogState.ready&&(build.construction||build.preparation||build.expansion)){
+            // Never spend a full foundation search just to pick non-urgent R&D or staffing.
+            build.score=Math.max(275,build.score);state.trace.unshift('Foundation priority: first attraction and essential facilities');
+        }
+        if(build)candidates.push(build);if(!candidates.length){var pr=pricePlan(s);if(pr)candidates.push(pr);}
         candidates.sort(function(a,b){return b.score-a.score;});
         state.trace=candidates.map(function(c,i){return (i===0?'SELECTED ':'NOT SELECTED ')+'Action '+c.score+': '+c.label;}).concat(state.trace);if(build&&build.construction)state.trace.push('Site score: '+build.score+'; '+build.site.paths.length+' new paths; spread '+build.spread+'; spacing bonus '+build.spatialBonus+'; future corridor '+build.frontier+'; expansion bonus '+build.growth);
         return candidates[0]||null;
         }
-        var build=null;if(state.building){tileCache={};designQuota=1;try{build=constructionPlan(s,onPlan&&!manual?function(plan){onPlan(finishDecision(plan));}:null);}finally{tileCache=null;designQuota=null;designTarget=null;}}
+        var build=null;if(autoBuild()||state.atm){tileCache={};designQuota=1;try{build=constructionPlan(s,onPlan&&!manual?function(plan){onPlan(finishDecision(plan));}:null);}finally{tileCache=null;designQuota=null;designTarget=null;}}
         return build===PLAN_PENDING?PLAN_PENDING:finishDecision(build);
     }
     function validResult(r) { return !!r && (r.error === undefined || r.error === 0); }
     function errorText(r) { return r ? String(r.errorMessage&&r.errorTitle&&r.errorMessage!==r.errorTitle?r.errorTitle+': '+r.errorMessage:r.errorMessage || r.errorTitle || r.error || 'Unknown') : 'No result'; }
+    var lastIdleSave=-99999;
     function finish() { state.busy = false; if(!state.dry)persistPark();refresh(); }
 
     // Action Gateway: query then execute, prevent overlap; invalidate callbacks on Stop/map change.
@@ -1988,7 +3552,7 @@
                     if (epoch !== state.epoch || !state.running || !supported() || context.paused) { event(round,'SKIP','Query returned after stop, pause or park change');outcome(round,'Interrupted');finish(); return; }
                     event(round,'QUOTE',plan.action+' | '+(validResult(q)?quoteText(q):errorText(q)));
                     if (!validResult(q)) {
-                        outcome(round,'Query rejected');event(round,'FAILED',errorText(q));finish(); stop('Query rejected: ' + errorText(q)); return;
+                        outcome(round,'Query rejected');event(round,'FAILED',errorText(q));if(plan.action==='parksetloan'){state.financeRetryUntil=date.ticksElapsed+800;finish();log('Loan repayment deferred: '+errorText(q));return;}finish(); stop('Query rejected: ' + errorText(q)); return;
                     }
                     // Revalidate the budget and chosen action after asynchronous query.
                     var fresh=analyse();
@@ -2003,7 +3567,10 @@
                     event(round,'EXECUTE',plan.action+' | '+JSON.stringify(plan.args));context.executeAction(plan.action, plan.args, function (r) {
                         try {
                             if(generation!==state.generation)return;
-                            if(plan.action==='parksetloan'&&validResult(r)){state.lastRepayMonth=date.monthsElapsed;persistPark();}
+                            if(plan.action==='parksetloan'){
+                                if(!validResult(r)||park.bankLoan!==plan.args.value||plan.args.value>=fresh.loan){state.financeRetryUntil=date.ticksElapsed+800;event(round,'FAILED','Native repayment not verified: '+errorText(r));outcome(round,'Loan deferred');finish();log('Loan repayment not verified; retry later');return;}
+                                state.lastRepayMonth=date.monthsElapsed;if(park.bankLoan===0)state.moneyCheatPending=false;persistPark();
+                            }
                             if (epoch !== state.epoch) { event(round,'LATE RESULT',plan.action+' | '+(validResult(r)?'accepted':'rejected'));finish(); return; }
                             if (!validResult(r)) { event(round,'FAILED',errorText(r));outcome(round,'Rejected');finish(); stop('Action rejected: ' + errorText(r)); return; }
                             state.actions++;
@@ -2017,137 +3584,344 @@
     }
     function cycle(manual,reviewOnly,preplanned) {
         if (state.busy || !supported()) return;
+        if(!manual&&scenarioObjective().status==='failed'){stop('Scenario failed: automation stopped.');return;}
         try {
             restorePark();state.snapshot = analyse(); state.cycles++;
             var round=beginRound(state.snapshot,manual);var plan,epoch=state.epoch,generation=state.generation;
             function completedPlan(plan){
             if(epoch!==state.epoch||generation!==state.generation)return;
             state.busy=false;
-            round.choice=plan?plan.label:'No action';round.decision=[quotaText(),'Pending test recovery: '+Object.keys(state.ownedRides).filter(function(k){var a=state.ownedRides[k];return !!(a.failureObserved||a.retire||a.repairAwait||a.repairJournal);}).length,'Registered AI track rides: '+Object.keys(state.ownedRides).length,state.budgetNote,state.researchNote].concat(state.trace);
+            round.choice=plan?plan.label:'No action';round.decision=[scenarioText(state.snapshot),modulesText(),quotaText(),catalogNote,'Pending test recovery: '+Object.keys(state.ownedRides).filter(function(k){var a=state.ownedRides[k];return !!(a.failureObserved||a.retire||a.repairAwait||a.repairJournal);}).length,'Registered AI track rides: '+Object.keys(state.ownedRides).length,state.budgetNote,state.researchNote].concat(state.trace);
             if(!plan)round.decision.push('No action: '+(state.building?state.buildNote:'No eligible action'));
             event(round,'CHOSEN',round.choice);
             state.decision = plan ? (manual || state.dry ? 'Would: ' : 'Plan: ') + plan.label : (state.building ? state.buildNote : 'No action needed.');
             if (manual || state.dry || !plan) {
-                if(!manual&&!state.dry)persistPark();
+                if(!manual&&!state.dry&&(date.ticksElapsed<lastIdleSave||date.ticksElapsed-lastIdleSave>=512)){lastIdleSave=date.ticksElapsed;persistPark();}
                 outcome(round,plan?'Preview only':'No action');event(round,'NO EXECUTION',plan?'Analysis mode':'No eligible action');
                 if (manual || state.log[0] !== state.decision) log(state.decision);
-            } else if(plan.maintenance) runMaintenance(plan); else if(plan.construction) runConstruction(plan); else if(plan.expansion) runExpansion(plan); else if(plan.preparation) runPreparation(plan); else execute(plan);
+            } else if(plan.maintenance) runMaintenance(plan); else if(plan.construction) runConstruction(plan); else if(plan.expansion) runExpansion(plan); else if(plan.preparation) runPreparation(plan); else if(plan.landPurchase) runLandPurchase(plan); else if(plan.pricing) runPriceAction(plan); else if(plan.marketing) runMarketing(plan); else execute(plan);
             refresh();
             }
             if(reviewOnly){if(preplanned)plan=preplanned;else{state.trace=[];plan=maintenancePlan(state.snapshot,manual,true);}}else plan=decide(state.snapshot,manual,completedPlan);
             if(plan===PLAN_PENDING){outcome(round,'Searching sites');refresh();return;}completedPlan(plan);
         } catch (e) { event(latestRound(),'ERROR',String(e));outcome(latestRound(),'Error');fail(e); }
     }
+    var backgroundTurn=false,planningBackgroundCount=0,backgroundDesignNext=false;
+    function backgroundPending(){return !!(libraryJobs.length||slicedRuntime&&designJob);}
+    function pumpBackground(){
+        if(slicedRuntime&&designJob&&(!libraryJobs.length||backgroundDesignNext)){backgroundDesignNext=false;try{pumpDesign();}catch(e){designJob=null;log('Design search error: '+String(e));}}
+        else if(libraryJobs.length){backgroundDesignNext=true;try{pumpLibrary();}catch(e){clearLibraryJobs();log('Library indexing error: '+String(e));}}
+    }
+    function decisionInterval(){
+        // Foundation is a short special phase; the ride quota and money/land
+        // validation are unchanged. Back off when repeated searches found nothing.
+        if(slicedRuntime&&autoBuild()&&catalogState&&!catalogState.ready&&state.noSiteRounds<3)
+            return [120,32,12][state.profile];
+        return PROFILES[state.profile].ticks;
+    }
     function tick() {
-        if (!state.running){if(supported()&&!context.paused&&libraryJobs.length)pumpLibrary();return;}
+        if(!catalogState&&supported())ensureCatalog(true);
+        if(supported()&&!updateStarted)checkUpdateOnce();
+        if (!state.running){if(autoBuild()&&supported()&&!context.paused&&libraryJobs.length)pumpLibrary();return;}
         if (!supported()) { stop('Stopped: single-player parks only.'); return; }
         if (context.paused) return;
-        if(planningContinuation){var q=planningContinuation;planningContinuation=null;if(q.epoch!==state.epoch||q.generation!==state.generation){state.busy=false;return;}try{q.fn();if(planningContinuation&&date.ticksElapsed%8===0)refresh();}catch(e){planningContinuation=null;state.busy=false;tileCache=null;activeDesign=null;fail(e);}return;}
-        if(libraryJobs.length&&!state.busy){try{pumpLibrary();}catch(e){clearLibraryJobs();log('Library indexing error: '+String(e));}}
+        if(scenarioObjective().status==='failed'){stop('Scenario failed: automation stopped; native objective result preserved.');return;}
+        if(planningContinuation){if(autoBuild()&&backgroundPending()&&++planningBackgroundCount%8===0){pumpBackground();return;}var q=planningContinuation;planningContinuation=null;if(q.epoch!==state.epoch||q.generation!==state.generation){state.busy=false;return;}try{q.fn();if(planningContinuation&&date.ticksElapsed%8===0)refresh();}catch(e){planningContinuation=null;state.busy=false;tileCache=null;activeDesign=null;fail(e);}return;}
         if(buildContinuation){var resume=buildContinuation;buildContinuation=null;resume();return;}if(state.busy)return;
         var now = date.ticksElapsed;
         if (now < state.lastTick) { resetPark(); return; }
         // Independent, fast recovery pass; no build-site search required.
-        if(!state.dry&&(state.selfReview||state.pathCleanup)&&now-state.lastReviewTick>=16){state.lastReviewTick=now;
+        if(!state.dry&&autoReview()&&now-state.lastReviewTick>=16){state.lastReviewTick=now;
             var previous=state.trace;state.trace=[];
             try{var care=maintenancePlan(analyse(),false,true);if(care){cycle(false,true,care);return;}}catch(e){log('Recovery check error: '+String(e));}
             state.trace=previous;
         }
-        if(slicedRuntime&&designJob){try{pumpDesign();if(now%16===0)refresh();}catch(e){designJob=null;log('Design search error: '+String(e));}}
-        if (now - state.lastTick < PROFILES[state.profile].ticks) return;
+        if(!state.dry&&ratingRisk()===2&&now-state.lastTick>=Math.min(80,PROFILES[state.profile].ticks)){
+            var priorRisk=state.trace;state.trace=[];try{var ss=analyse(),guardStaff=staffingPlan(ss);if(guardStaff){cycle(false,true,guardStaff);return;}var guardPrice=pricePlan(ss);if(guardPrice){cycle(false,true,guardPrice);return;}}catch(e){log('Scenario rating check deferred: '+String(e));}state.trace=priorRisk;
+        }
+        if(autoBuild()&&backgroundPending()&&now-state.lastTick>=decisionInterval()&&!backgroundTurn){backgroundTurn=true;pumpBackground();return;}
+        backgroundTurn=false;
+        if (now - state.lastTick < decisionInterval()) {
+            if(!state.dry&&state.marketing&&now-state.lastMarketingCheck>=128){state.lastMarketingCheck=now;var priorAds=state.trace;state.trace=[];try{observeGrowth();var ad=marketingPlan(analyse());if(ad){cycle(false,true,ad);return;}}catch(e){log('Marketing check deferred: '+String(e));}state.trace=priorAds;}
+            if(!state.dry&&pricingEnabled()&&now-state.lastPriceCheck>=32){state.lastPriceCheck=now;var prior=state.trace;state.trace=[];try{var pr=pricePlan(financeSnapshot());if(pr){cycle(false,true,pr);return;}}catch(e){log('Pricing check deferred: '+String(e));}state.trace=prior;}
+            if(autoBuild()&&backgroundPending()){pumpBackground();if(now%16===0)refresh();}
+            return;
+        }
         state.lastTick = now; cycle(false);
     }
     function resetPark() {
-        state.running = false; state.epoch++; state.generation++; state.storageLoaded=false;state.storageError=false;state.attempts={};state.coasterSlots={pending:0,other:{}};state.coasterSearchRounds=0;state.busy=false;state.snapshot = null; state.lastRepayMonth = null;
-        state.cycles = 0; state.actions = 0; state.log = []; state.dry = false; state.built=0; state.projects=0; state.centres=[];state.anchorCache={};state.prepBlocked={};state.expansionBlocked={};state.expansions=0;state.expansionProject=null;state.noSiteRounds=0;state.landing=null; state.incomplete=null; state.cooldown={}; state.cursor=0; globalZones={}; state.blocked={}; state.buildNote="Ready";
-        designJob=null;buildContinuation=null;planningContinuation=null;clearLibraryJobs();layoutRevision={};geometry={};freeDesignCache={};localGeometryCache={};nativeDesignCooldown={};state.designs={};state.designArchive={};state.rejectedLayouts={};state.importFailures={};state.seenLayouts={};state.designGoals={};state.bankFeedback={};state.physicsFeedback={};state.lastReviewTick=0;state.ownedRides={};state.ownedPaths={};state.maintenanceRetry={};state.maintenanceErrors={};state.recoveryReport=[];state.history=[];state.viewedRound=null;state.monitorPage=0;state.follow=true;state.trace=[];state.tracePage=0;state.researchNote='';state.budgetNote='';
+        resetCorridor();
+        state.running = false; state.epoch++; state.generation++; resetUpdateCheck();invalidateInventory();catalogState=null;catalogInventory=null;catalogRound=0;catalogStorageIssue=false;catalogNote='Catalog: waiting for new park';state.storageLoaded=false;state.storageError=false;state.attempts={};state.coasterSlots={pending:0,other:{}};state.coasterSearchRounds=0;state.busy=false;state.snapshot = null; state.lastRepayMonth = null;state.lastBorrowMonth=null;state.failedBorrowMonth=null;state.moneyCheatPending=false;state.financeRetryUntil=0;state.marketingLedger={};state.growthSamples=[];state.lastMarketingCheck=-9999;state.marketingRetryUntil=0;
+        priceCursor=0;priceHistory={};guestSample=null;guestCursor=0;state.lastPriceCheck=-9999;state.cycles = 0; state.actions = 0; state.log = []; state.dry = false; state.built=0; state.projects=0; state.centres=[];state.anchorCache={};state.areaPlan={};state.prepBlocked={};state.expansionBlocked={};state.growthFailures={};state.growthTip=null;state.expansions=0;state.expansionProject=null;state.noSiteRounds=0;state.spaceMisses=0;state.alternativeChecks={};state.lastLandMonth=null;state.landRetryUntil=0;state.landing=null; state.incomplete=null; state.cooldown={}; state.cursor=0; globalZones={};landPreview=null; state.blocked={}; state.buildNote="Ready";
+        designJob=null;buildContinuation=null;planningContinuation=null;planningWork=null;reviewOffset=urgentOffset=0;perf={slices:0,peak:0,last:0,over:0,phase:"idle"};clearLibraryJobs();layoutRevision={};geometry={};freeDesignCache={};localGeometryCache={};nativeDesignCooldown={};state.designs={};state.designArchive={};state.rejectedLayouts={};state.importFailures={};state.seenLayouts={};state.designGoals={};state.bankFeedback={};state.physicsFeedback={};state.lastReviewTick=0;state.ownedRides={};state.ownedPaths={};state.maintenanceRetry={};state.maintenanceErrors={};state.recoveryReport=[];state.history=[];state.viewedRound=null;state.monitorPage=0;state.follow=true;state.trace=[];state.tracePage=0;state.researchNote='';state.budgetNote='';
         state.decision = 'New park: AI stopped. Press Start to run.'; refresh();
     }
 
-    // UI: compact touch-friendly panel. Closing the window does not stop AI.
+    // UI: use game-logical screen dimensions, not device pixels. All controls
+    // are in a fixed-height window with touch-sized navigation; list views can scroll.
+    var panelInfo={}, monitorRows=10, researchRows=8;
+    function fitPanel(preferred){
+        var sw=typeof ui.width==='number'&&ui.width>0?ui.width:1024,
+            sh=typeof ui.height==='number'&&ui.height>0?ui.height:768;
+        // Reserve top/bottom game toolbars and leave a few pixels of drag space.
+        var margin=sh>=270?32:22, h=Math.min(preferred,Math.max(145,sh-margin*2)),w=Math.min(320,Math.max(180,sw-12));
+        return {width:w,height:h,x:Math.max(0,Math.floor((sw-w)/2)),y:Math.max(0,Math.floor((sh-h)/2))};
+    }
+    function scalePanelWidget(w,fit){var x=w.x,right=w.x+w.width;w.x=Math.round(x*fit.width/320);w.width=Math.max(1,Math.round(right*fit.width/320)-w.x);return w;}
+    function showExisting(w){if(w&&typeof w.bringToFront==='function')w.bringToFront();}
+    function setPanelPage(id,page){
+        var inf=panelInfo[id],w=inf&&state[id];if(!inf||!w)return;
+        inf.page=Math.max(0,Math.min(inf.pages.length-1,page));
+        inf.pages.forEach(function(p,i){p.widgets.forEach(function(d){var q=w.findWidget(d.name);if(q)q.isVisible=i===inf.page;});});
+        var title=w.findWidget(id+'PageTitle'),prev=w.findWidget(id+'Prev'),next=w.findWidget(id+'Next');
+        if(title)title.text=inf.pages[inf.page].title+' '+(inf.page+1)+'/'+inf.pages.length;
+        if(prev)prev.isDisabled=inf.page===0;if(next)next.isDisabled=inf.page===inf.pages.length-1;
+        if(id==='researchWindow'){var view=w.findWidget('rdView');if(view)view.text=inf.page===0?'Settings':'Show decisions';refreshResearch();}else if(id==='window')refresh();else if(id==='modulesWindow')refreshModules();
+    }
+    // A group is broken into additional pages on very short displays, rather than
+    // reducing tap targets or allowing labels/controls to overflow the window.
+    function groupedPages(groups,top,bottom){
+        var pages=[];groups.forEach(function(g){var ws=[],y=top;
+            function flush(){if(ws.length){pages.push({title:g.title,widgets:ws});ws=[];y=top;}}
+            g.rows.forEach(function(row){var height=0;row.forEach(function(d){height=Math.max(height,d.height);});if(ws.length&&y+height>bottom)flush();
+                row.forEach(function(d){d.y=y;ws.push(d);});y+=height+3;});flush();});
+        return pages;
+    }
+    function openPaged(id,classification,title,fit,fixed,pages){
+        if(state[id]){showExisting(state[id]);return;}
+        var bar=fit.height-32,ws=fixed.slice(),inf={pages:pages,page:0,fit:fit};
+        ws.push(button(id+'Prev','Menu prev',8,bar,76,function(){setPanelPage(id,inf.page-1);}));
+        ws.push({type:'label',name:id+'PageTitle',x:88,y:bar+7,width:144,height:12,text:'',textAlign:'centred'});
+        ws.push(button(id+'Next','Menu next',236,bar,76,function(){setPanelPage(id,inf.page+1);}));
+        pages.forEach(function(p,i){p.widgets.forEach(function(d){d.isVisible=i===0;ws.push(d);});});
+        panelInfo[id]=inf;
+        state[id]=ui.openWindow({classification:classification,title:title,width:fit.width,height:fit.height,x:fit.x,y:fit.y,widgets:ws.map(function(w){return scalePanelWidget(w,fit);}),onClose:function(){state[id]=null;delete panelInfo[id];}});
+        setPanelPage(id,0);
+    }
+    function listView(name,y,height,fit){
+        return {type:'listview',name:name,x:8,y:y,width:304,height:height,scrollbars:'vertical',showColumnHeaders:false,canSelect:false,isStriped:true,columns:[{width:Math.max(100,fit.width-30)}],items:[]};
+    }
+    function updateList(w,name,lines){
+        var l=w&&w.findWidget(name);if(!l||l.isVisible===false)return;
+        // Setting items can reset the native scrollbar. Only replace changed content.
+        var value=lines.join('\n'),key=name+'List';
+        if(panelInfo[key]!==value){panelInfo[key]=value;l.items=lines.map(function(line){return [line];});}
+    }
+    function wrapText(lines,width){var out=[],limit=Math.max(16,Math.floor((width-28)/6));lines.forEach(function(line){var v=String(line);while(v.length>limit){var i=v.lastIndexOf(' ',limit);if(i<Math.floor(limit/3))i=limit;out.push(v.substring(0,i));v='  '+v.substring(i).replace(/^ +/,'');}out.push(v);});return out;}
+    function updateActivity(){var inf=panelInfo.window;if(inf&&inf.pages[inf.page].title==='Activity')updateList(state.window,'activityList',wrapText(state.log.length?state.log:['No activity yet.'],inf.fit.width));}
     function refresh() {
-        refreshResearch();refreshMonitor();var w = state.window; if (!w) return;
+        refreshResearch();refreshMonitor();refreshModules();var w = state.window; if (!w) return;
         var s = state.snapshot;
         function text(name, value) { var widget = w.findWidget(name); if (widget) widget.text = value; }
+        text('update',updateStatus);
         text('status', (state.running ? 'RUNNING' : 'STOPPED') + (state.dry ? ' / ANALYSE ONLY' : ' / LIVE') + (state.busy ? ' / BUSY' : ''));
         text('park', s ? 'Guests: ' + s.guests + ' | Rating: ' + s.rating + '/999' : 'Guests: - | Rating: -');
         text('cash', s ? (s.noMoney ? 'No-money park' : 'Cash: ' + money(s.cash) + ' | Loan: ' + money(s.loan)) : 'Cash: - | Loan: -');
         text('rides', s ? 'Rides: ' + s.openRides + '/' + s.rides + ' open | Shops: ' + s.shops + ' | Litter: ' + s.litter : 'Rides: - | Shops: - | Litter: -');
         text('staff', s ? 'Staff H:' + s.staff.handyman + ' M:' + s.staff.mechanic + ' S:' + s.staff.security + ' E:' + s.staff.entertainer : 'Staff: -');
         text('stats', 'Cycles: ' + state.cycles + ' | Actions: ' + state.actions);
-        text('decision', (state.recoveryReport.length?state.recoveryReport[0]:designJob?'Designing '+designJob.job.progress():state.decision).substring(0,62));
+        text('decision', (planningContinuation?state.buildNote:state.recoveryReport.length?state.recoveryReport[0]:designJob?'Designing '+designJob.job.progress():state.decision).substring(0,62));
         var p=PROFILES[state.profile];
-        text('buildstats', quotaText());
+        text('buildstats', quotaText());text('moduleState',(state.autonomous?'AI ON':'AI OFF')+' | Loans '+(autoLoans()?'ON':'OFF')+' | Price '+(pricingEnabled()?'ON':'OFF')+' | ATM '+(state.atm?'ON':'OFF'));
+        ['staffing','finance','borrowing','building'].forEach(function(k){var a=w.findWidget(k);if(a)a.isChecked=state[k];});
         var profile=w.findWidget('profile'); if(profile) profile.selectedIndex=state.profile;
-        text('toggle', state.running ? 'Stop AI' : 'Start AI');
+        text('toggle', state.running ? 'Stop automation' : 'Start automation');
         var dry = w.findWidget('dry'); if (dry) dry.isChecked = state.dry;
-        for (var i = 0; i < 4; i++) text('log' + i, (state.log[i] || '').substring(0, 62));
+        updateActivity();
     }
     function label(name, y) { return { type: 'label', name: name, x: 8, y: y, width: 304, height: 12, text: '' }; }
     function button(name, text, x, y, width, fn) { return { type: 'button', name: name, text: text, x: x, y: y, width: width, height: 26, onClick: fn }; }
     function checkbox(name, text, y, value, fn) { return { type: 'checkbox', name: name, text: text, x: 8, y: y, width: 304, height: 18, isChecked: value, onChange: fn }; }
     function openWindow() {
-        if (state.window) return;
-        state.window = ui.openWindow({ classification: WINDOW, title: 'Autonomous Park AI v' + VERSION, width: 320, height: 386,
-            widgets: [label('status', 20), label('park', 35), label('cash', 49), label('rides', 63), label('staff', 77), label('stats', 91),
-                button('toggle', 'Start AI', 8, 108, 148, function () {
+        if(state.window){showExisting(state.window);return;}
+        var fit=fitPanel(312),top=122,bottom=fit.height-37;
+        var fixed=[label('status',20),
+            button('toggle', 'Start automation', 8, 108, 148, function () {
                     if (state.running) { stop('Stopped by player.'); return; }
                     if (!supported() || state.busy) { log('Open a single-player park first.'); return; }
-                    restorePark();if(state.incomplete!==null){var prior=map.rides.filter(function(r){return r.id===state.incomplete;})[0];if(prior){log(prior.status==='open'?'Recovery: open ride #'+prior.id+' retained.':'Recovery: closed ride #'+prior.id+' left for inspection.');if(prior.status!=='open')state.cooldown[prior.type]=state.cycles+8;}state.incomplete=null;} state.epoch++; state.running = true; state.lastTick = date.ticksElapsed; log('AI started.');
+                    restorePark();if(state.incomplete!==null){var prior=map.rides.filter(function(r){return r.id===state.incomplete;})[0];if(prior){log(prior.status==='open'?'Recovery: open ride #'+prior.id+' retained.':'Recovery: closed ride #'+prior.id+' left for inspection.');if(prior.status!=='open')state.cooldown[prior.type]=state.cycles+8;}state.incomplete=null;} invalidateInventory();state.epoch++; state.running = true; state.lastTick = date.ticksElapsed; log('AI started.');
                     if (!context.paused) cycle(false);
                 }),
-                button('analyse', 'Analyse once', 164, 108, 148, function () { cycle(true); }),
-                checkbox('dry', 'Analyse only (no game changes)', 140, state.dry, function (v) { if (state.running) stop('Mode changed; restart AI.'); state.dry = v; refresh(); }),
-                checkbox('staffing', 'Automatic staffing', 160, state.staffing, function (v) { if (state.running) stop('Settings changed; restart AI.'); state.staffing = v; refresh(); }),
-                checkbox('finance', 'Automatic loan repayment', 180, state.finance, function (v) { if (state.running) stop('Settings changed; restart AI.'); state.finance = v; refresh(); }),
-                checkbox('building', 'Automatic rides, shops & paths', 200, state.building, function(v) { if(state.running) stop('Settings changed; restart AI.'); state.building=v; refresh(); }),
-                {type:'label', x:8,y:222,width:80,height:12,text:'AI style:'},
-                {type:'dropdown', name:'profile', x:90,y:219,width:222,height:18,items:PROFILES.map(function(p){return p.name;}),selectedIndex:state.profile,onChange:function(i){if(i<0||i>=PROFILES.length||i===state.profile)return; if(state.running) stop('Style changed; restart AI.');state.profile=i;refresh();}},
-                label('buildstats', 243), label('decision', 260), { type: 'label', x: 8, y: 278, width: 304, height: 12, text: 'Recent activity (newest first):' },
-                label('log0', 294), label('log1', 308), label('log2', 322), label('log3', 336),button('details','AI decisions / R&D',8,352,148,openResearch),button('monitor','AI live monitor',164,352,148,openMonitor)],
-            onClose: function () { state.window = null; }
-        });
-        refresh();
+            button('analyse','Analyse once',164,37,148,function(){cycle(true);}),
+            button('modules','Modules',8,68,98,openModules),button('details','Decisions / R&D',111,68,98,openResearch),button('monitor','Live monitor',214,68,98,openMonitor)];
+        // Start/Stop and all three menu entrances stay visible on every page.
+        fixed[1].y=37;
+        var groups=[{title:'Overview',rows:[['update','park','cash','rides','staff','stats','buildstats','decision','moduleState'].map(function(n){return label(n,0);})]},
+            {title:'Quick settings',rows:[
+                [checkbox('dry','Analyse only (no game changes)',0,state.dry,function(v){if(state.running)stop('Mode changed; restart AI.');state.dry=v;refresh();})],
+                [checkbox('staffing','Automatic staffing',0,state.staffing,function(v){setModule('staffing',v);})],
+                [checkbox('finance','Automatic loan repayment',0,state.finance,function(v){setModule('finance',v);})],
+                [checkbox('borrowing','Automatic project loan borrowing',0,state.borrowing,function(v){setModule('borrowing',v);})],
+                [checkbox('building','Automatic rides, shops & paths',0,state.building,function(v){setModule('building',v);})]
+                ]}];
+        fixed.push({type:'label',x:8,y:101,width:80,height:12,text:'AI style:',name:'profileLabel'}, {type:'dropdown', name:'profile', x:90,y:98,width:222,height:18,items:PROFILES.map(function(p){return p.name;}),selectedIndex:state.profile,onChange:function(i){if(i<0||i>=PROFILES.length||i===state.profile)return; if(state.running) stop('Style changed; restart AI.');state.profile=i;saveModules();refresh();}});
+        groups[0].rows=groups[0].rows[0].map(function(d){return [d];});
+        var pages=groupedPages(groups,top,bottom);
+        pages.push({title:'Activity',widgets:[listView('activityList',top,Math.max(20,bottom-top),fit)]});
+        delete panelInfo.activityListList;
+        openPaged('window',WINDOW,'Autonomous Park AI v'+VERSION+' - Tunnel portal clearance',fit,fixed,pages);refresh();
     }
-    function refreshResearch(){var w=state.researchWindow;if(!w)return;function t(n,v){var a=w.findWidget(n);if(a)a.text=String(v).substring(0,75);}
-        t('budget',state.budgetNote||'Run Analyse once to calculate budget.');t('rnd',state.researchNote||'R&D not yet analysed.');t('chosen',state.trackSource===1&&(!localTracks||!localTracks.designs||!localTracks.designs.length)?'Prebuilt only: import local TD files first (Library Builder).':state.decision);
-        var pages=Math.max(1,Math.ceil(state.trace.length/8));state.tracePage=Math.min(state.tracePage,pages-1);t('page','Page '+(state.tracePage+1)+'/'+pages);for(var i=0;i<8;i++)t('trace'+i,state.trace[state.tracePage*8+i]||'');}
-    function openResearch(){if(state.researchWindow)return;var ws=[label('budget',20),label('rnd',35),label('chosen',50),
-        checkbox('research','Automatic research funding & priorities',66,state.research,function(v){if(state.running)stop('Settings changed; restart AI.');state.research=v;refresh();}),
-        checkbox('parkControl','Automatic park open / close',85,state.parkControl,function(v){if(state.running)stop('Settings changed; restart AI.');state.parkControl=v;refresh();}),
-        {type:'dropdown',name:'sceneryMode',x:8,y:105,width:304,height:18,items:['Track scenery: AI decides','Track scenery: Without','Track scenery: Prefer with'],selectedIndex:state.sceneryMode,onChange:function(i){if(state.running)stop('Settings changed; restart AI.');state.sceneryMode=i;refresh();}},
-        checkbox('legacyTracks','Allow tracked rides',128,state.legacyTracks,function(v){if(state.running)stop('Settings changed; restart AI.');state.legacyTracks=v;refresh();}),{type:'dropdown',name:'trackSource',x:8,y:228,width:304,height:18,items:['Track source: Mixed','Track source: Prebuilt only','Track source: Adaptive','Track source: Procedural only'],selectedIndex:state.trackSource,onChange:function(i){if(i<0||i>3)return;if(state.running)stop('Track source changed; restart AI.');state.trackSource=i;state.expansionProject=null;designJob=null;clearLibraryJobs();refresh();}},button('analyseDetails','Analyse once',8,250,304,function(){cycle(true);}),checkbox('selfReview','Test and learn from own rides',148,state.selfReview,function(v){if(state.running)stop('Settings changed; restart AI.');state.selfReview=v;}),checkbox('autoDemolish','Repair / remove failed AI rides',168,state.autoDemolish,function(v){if(state.running)stop('Settings changed; restart AI.');state.autoDemolish=v;}),checkbox('pathCleanup','Remove unused AI paths',188,state.pathCleanup,function(v){if(state.running)stop('Settings changed; restart AI.');state.pathCleanup=v;}),checkbox('terrainWork','Prepare land / remove trees',208,state.terrainWork,function(v){if(state.running)stop('Settings changed; restart AI.');state.terrainWork=v;})];
-        for(var i=0;i<8;i++)ws.push(label('trace'+i,281+i*14));ws.push(button('previous','Previous',8,397,90,function(){state.tracePage=Math.max(0,state.tracePage-1);refreshResearch();}));ws.push({type:'label',name:'page',x:110,y:404,width:100,height:12,text:''});ws.push(button('next','Next',222,397,90,function(){state.tracePage++;refreshResearch();}));
-        ws.push(button('resetImports','Reset imported track retry holds',8,429,304,function(){if(state.running)stop('Retry holds reset; restart AI.');state.importFailures={};nativeDesignCooldown={};state.expansionProject=null;persistPark();state.decision='Imported track retry holds cleared';refresh();}));
-        state.researchWindow=ui.openWindow({classification:WINDOW+'-decisions',title:'AI decisions / R&D',width:320,height:463,widgets:ws,onClose:function(){state.researchWindow=null;}});refreshResearch();}
+    function refreshModules(){var w=state.modulesWindow;if(!w)return;MODULE_KEYS.forEach(function(k){var a=w.findWidget('m_'+k);if(a)a.isChecked=state[k];});var t=w.findWidget('moduleHint');if(t)t.text=state.running?'RUNNING - change settings to pause':'Select modules, then Start automation';}
+    function openModules(){if(state.modulesWindow){showExisting(state.modulesWindow);return;}
+        var fit=fitPanel(292),fields=[['autonomous','Autonomous park AI (master)'],['building','  Build attractions, shops & paths'],['staffing','  Hire staff'],['research','  Research funding / priorities'],['parkControl','  Park opening / closing'],['selfReview','  Test and review AI rides'],['autoDemolish','  Repair / demolish failed AI rides'],['pathCleanup','  Clean up orphan AI paths'],['terrainWork','  Terrain preparation'],['landExpansion','  Buy land & construction rights'],['scenarioAware','  Scenario objective priorities'],['marketing','Automatic marketing campaigns'],['financeMaster','Loan management (master)'],['finance','  Automatic loan repayment'],['borrowing','  Borrow for AI/ATM projects'],['ridePrices','Dynamic ride ticket prices'],['shopPrices','Dynamic shop / photo / toilet prices'],['entryPrices','Dynamic park entrance fee'],['atm','Automatic ATM construction']];
+        function rows(a){return a.map(function(f){return [checkbox('m_'+f[0],f[1],0,state[f[0]],function(v){setModule(f[0],v);})];});}
+        var pages=groupedPages([{title:'Park AI',rows:rows(fields.slice(0,11))},{title:'Money & marketing',rows:rows(fields.slice(11))}],40,fit.height-37);
+        openPaged('modulesWindow',WINDOW+'-modules','Automation modules',fit,[label('moduleHint',20)],pages);refreshModules();
+    }
+    function refreshResearch(){var w=state.researchWindow,inf=panelInfo.researchWindow;if(!w||!inf)return;function t(n,v){var a=w.findWidget(n);if(a)a.text=String(v);}
+        ['research','parkControl','selfReview','autoDemolish','pathCleanup','terrainWork','legacyTracks'].forEach(function(k){var a=w.findWidget(k);if(a)a.isChecked=state[k];});
+        var ss=w.findWidget('sceneryMode');if(ss)ss.selectedIndex=state.sceneryMode;var ts=w.findWidget('trackSource');if(ts)ts.selectedIndex=state.trackSource;
+        if(inf.pages[inf.page].title!=='Decisions')return;
+        var chosen=state.trackSource===1&&(!localTracks||!localTracks.designs||!localTracks.designs.length)?'Prebuilt only: import local TD files first (Library Builder).':state.decision;
+        var notes=[state.budgetNote||'Run Analyse once to calculate budget.',state.researchNote||'R&D not yet analysed.',catalogNote,chosen],signature=notes.join('|')+'|'+state.trace.length+'|'+state.trace[0]+'|'+state.trace[state.trace.length-1];
+        // Preserve the live-scroll position and avoid rewrapping the whole trace on every build tick.
+        if(inf.traceRef!==state.trace||inf.traceSignature!==signature){inf.traceRef=state.trace;inf.traceSignature=signature;inf.traceLines=wrapText(notes.concat(state.trace),inf.fit.width);}
+        var lines=inf.traceLines;
+        var pages=Math.max(1,Math.ceil(lines.length/researchRows));state.tracePage=Math.max(0,Math.min(state.tracePage,pages-1));t('page','Page '+(state.tracePage+1)+'/'+pages);
+        updateList(w,'decisionList',lines.slice(state.tracePage*researchRows,(state.tracePage+1)*researchRows));
+    }
+    function openResearch(){if(state.researchWindow){showExisting(state.researchWindow);return;}
+        var fit=fitPanel(312),top=52,bottom=fit.height-37;
+        var controls=[
+            ['trackSource',''],['sceneryMode',''],['legacyTracks','Allow tracked rides'],['research','Automatic research funding & priorities'],['parkControl','Automatic park open / close'],['selfReview','Test and learn from own rides'],['autoDemolish','Repair / remove failed AI rides'],['pathCleanup','Remove unused AI paths'],['terrainWork','Prepare land / remove trees']];
+        var track={type:'dropdown',name:'trackSource',x:8,y:228,width:304,height:18,items:['Track source: Mixed','Track source: Prebuilt only','Track source: Adaptive','Track source: Procedural only'],selectedIndex:state.trackSource,onChange:function(i){if(i<0||i>3)return;if(state.running)stop('Track source changed; restart AI.');state.trackSource=i;state.expansionProject=null;state.alternativeChecks={};designJob=null;clearLibraryJobs();refresh();}},scenery={type:'dropdown',name:'sceneryMode',x:8,y:105,width:304,height:18,items:['Track scenery: AI decides','Track scenery: Without','Track scenery: Prefer with'],selectedIndex:state.sceneryMode,onChange:function(i){if(state.running)stop('Settings changed; restart AI.');state.sceneryMode=i;refresh();}};
+        var groups=[{title:'Settings',rows:controls.map(function(f){
+            if(f[0]==='trackSource')return [track];if(f[0]==='sceneryMode')return [scenery];
+            return [checkbox(f[0],f[1],0,state[f[0]],function(v){if(f[0]==='legacyTracks'){if(state.running)stop('Settings changed; restart AI.');state.legacyTracks=v;refresh();}else setModule(f[0],v);})];
+        })}];
+        groups[0].rows.push([button('resetImports','Reset imported track retry holds',8,0,304,function(){if(state.running)stop('Retry holds reset; restart AI.');state.importFailures={};nativeDesignCooldown={};state.expansionProject=null;persistPark();state.decision='Imported track retry holds cleared';refresh();})]);
+        var traceEnd=bottom-30,traceList=listView('decisionList',top,Math.max(20,traceEnd-top),fit);
+        researchRows=40; // chunks scroll vertically; page buttons avoid endless dragging on touch.
+        var tracePage={title:'Decisions',widgets:[traceList,button('previous','Text prev',8,traceEnd+2,76,function(){state.tracePage=Math.max(0,state.tracePage-1);refreshResearch();}),{type:'label',name:'page',x:88,y:traceEnd+9,width:144,height:12,text:'',textAlign:'centred'},button('next','Text next',236,traceEnd+2,76,function(){state.tracePage++;refreshResearch();})]};
+        var pages=[tracePage].concat(groupedPages(groups,top,bottom));
+        delete panelInfo.decisionListList;
+        openPaged('researchWindow',WINDOW+'-decisions','AI decisions / R&D',fit,[button('analyseDetails','Analyse once',8,20,148,function(){cycle(true);}),button('rdView','Settings / trace',164,20,148,function(){var inf=panelInfo.researchWindow;setPanelPage('researchWindow',inf.page===0?1:0);})],pages);refreshResearch();
+    }
     // Live monitor: newest decision follows automatically; pause following to inspect history.
     function viewedRound(){var h=state.history;if(!h.length)return null;if(state.follow)return h[h.length-1];for(var i=0;i<h.length;i++)if(h[i].id===state.viewedRound)return h[i];state.viewedRound=h[0].id;return h[0];}
-    function wrapMonitor(lines){var out=[];lines.forEach(function(line){var v=String(line);while(v.length>48){var i=v.lastIndexOf(' ',48);if(i<12)i=48;out.push(v.substring(0,i));v='  '+v.substring(i).replace(/^ +/,'');}out.push(v);});return out;}
+    function wrapMonitor(lines){return wrapText(lines,panelInfo.monitor?panelInfo.monitor.fit.width:320);}
     function refreshMonitor(){var w=state.monitor;if(!w)return;var r=viewedRound();function t(n,v){var a=w.findWidget(n);if(a)a.text=String(v);}
         t('monStatus',(state.follow?'FOLLOW LIVE':'HISTORY')+' | '+(state.running?'AI running':'AI stopped'));
         t('monRound',r?'Round '+r.id+' | tick '+r.tick+' | '+r.mode:'No decisions yet');
-        t('monProfile',r?r.profile+' | '+r.outcome.substring(0,32):'Press Analyse once or Start AI');
+        t('monProfile',r?r.profile+' | '+(state.follow&&r===latestRound()&&r.choice==='Pending'&&planningContinuation?state.buildNote:r.outcome).substring(0,32):'Press Analyse once or Start AI');
         var liveRecovery=state.follow&&state.monitorMode===0&&state.recoveryReport.length?['LIVE RECOVERY: '+Object.keys(state.ownedRides).filter(function(k){var a=state.ownedRides[k];return !!(a.failureObserved||a.retire);}).length+' pending'].concat(state.recoveryReport):[];
-        var lines=wrapMonitor(r?(state.monitorMode===2?(r.failureSummary||['No recorded construction failure in this round.']):state.monitorMode===0?liveRecovery.concat(['Chosen: '+r.choice],r.decision):r.events):liveRecovery);
-        var pages=Math.max(1,Math.ceil(lines.length/10));state.monitorPage=Math.max(0,Math.min(state.monitorPage,pages-1));
+        var lines;if(r&&state.monitorMode===0){if(r._wrapDecision!==r.decision||r._wrapChoice!==r.choice||r._wrapWidth!==panelInfo.monitor.fit.width){r._wrapWidth=panelInfo.monitor.fit.width;r._wrapDecision=r.decision;r._wrapChoice=r.choice;r._wrapLines=wrapMonitor(['Chosen: '+r.choice].concat(r.decision));}lines=liveRecovery.length?wrapMonitor(liveRecovery).concat(r._wrapLines):r._wrapLines;if(state.follow&&r===latestRound()&&r.choice==='Pending'&&planningContinuation){lines=wrapMonitor(['Chosen: Pending',state.buildNote,catalogNote].concat((perf.phase==='district corridor search'||perf.phase==='expansion search'&&corridorPending)&&growthNote?[growthNote]:[]).concat(['Track index: '+libraryJobs.reduce(function(n,j){return n+j.records.length-j.at;},0)+' queued','Work: '+perf.phase+' | '+perf.slices+' slices']));}}else lines=wrapMonitor(r?(state.monitorMode===2?(r.failureSummary||['No recorded construction failure in this round.']):r.events):liveRecovery);
+        var pages=Math.max(1,Math.ceil(lines.length/monitorRows));state.monitorPage=Math.max(0,Math.min(state.monitorPage,pages-1));
         t('monPage',(state.monitorPage+1)+'/'+pages+' | '+(state.monitorMode===2?'Failure':state.monitorMode===0?'Decisions':'Execution'));
         t('monFollow',state.follow?'Freeze history':'Follow live');
         t('monMode',state.monitorMode===0?'Show execution':'Show decisions');
-        for(var i=0;i<10;i++)t('monLine'+i,lines[state.monitorPage*10+i]||'');
+        for(var i=0;i<monitorRows;i++)t('monLine'+i,lines[state.monitorPage*monitorRows+i]||'');
     }
     function moveRound(delta){var r=viewedRound();if(!r)return;var h=state.history,i=h.indexOf(r);state.follow=false;state.viewedRound=h[Math.max(0,Math.min(h.length-1,i+delta))].id;state.monitorPage=0;refreshMonitor();}
-    function openMonitor(){if(state.monitor)return;var ws=[label('monStatus',20),label('monRound',35),label('monProfile',50),
-        button('monOlder','Older round',8,68,98,function(){moveRound(-1);}),button('monNewer','Newer round',111,68,98,function(){moveRound(1);}),button('monFollow','Freeze history',214,68,98,function(){var r=viewedRound();state.follow=!state.follow;if(r)state.viewedRound=r.id;state.monitorPage=0;refreshMonitor();}),
-        button('monMode','Show execution',8,98,148,function(){state.monitorMode=state.monitorMode===0?1:0;state.monitorPage=0;refreshMonitor();}),button('monAnalyse','Analyse once',164,98,148,function(){cycle(true);})];
-        for(var i=0;i<10;i++)ws.push(label('monLine'+i,132+i*14));
-        ws.push(button('monPrev','Previous',8,276,90,function(){state.monitorPage--;refreshMonitor();}));ws.push({type:'label',name:'monPage',x:103,y:283,width:120,height:12,text:''});ws.push(button('monNext','Next',222,276,90,function(){state.monitorPage++;refreshMonitor();}));
-        ws.push(button('monFailure','Last construction failure',8,309,304,function(){var h=state.history.filter(function(r){return !!r.failureSummary;});if(!h.length){state.monitorMode=2;state.monitorPage=0;refreshMonitor();return;}state.follow=false;state.viewedRound=h[h.length-1].id;state.monitorMode=2;state.monitorPage=0;refreshMonitor();}));
-        state.monitor=ui.openWindow({classification:WINDOW+'-monitor',title:'AI live monitor',width:320,height:344,widgets:ws,onClose:function(){state.monitor=null;}});refreshMonitor();}
+    function openMonitor(){if(state.monitor){showExisting(state.monitor);return;}
+        var fit=fitPanel(312),bar=fit.height-60,top=116;
+        var ws=[label('monStatus',20),label('monRound',33),label('monProfile',46),
+        button('monOlder','Older round',8,60,98,function(){moveRound(-1);}),button('monNewer','Newer round',111,60,98,function(){moveRound(1);}),button('monFollow','Freeze history',214,60,98,function(){var r=viewedRound();state.follow=!state.follow;if(r)state.viewedRound=r.id;state.monitorPage=0;refreshMonitor();}),
+        button('monMode','Show execution',8,87,148,function(){state.monitorMode=state.monitorMode===0?1:0;state.monitorPage=0;refreshMonitor();}),button('monAnalyse','Analyse once',164,87,148,function(){cycle(true);})];
+        monitorRows=Math.max(1,Math.floor((bar-top-3)/13));
+        for(var i=0;i<monitorRows;i++)ws.push(label('monLine'+i,top+i*13));
+        ws.push(button('monPrev','Previous',8,bar,76,function(){state.monitorPage--;refreshMonitor();}));
+        ws.push({type:'label',name:'monPage',x:88,y:bar+7,width:144,height:12,text:'',textAlign:'centred'});
+        ws.push(button('monNext','Next',236,bar,76,function(){state.monitorPage++;refreshMonitor();}));
+        ws.push(button('monFailure','Last construction failure',8,fit.height-31,304,function(){var h=state.history.filter(function(r){return !!r.failureSummary;});if(!h.length){state.monitorMode=2;state.monitorPage=0;refreshMonitor();return;}state.follow=false;state.viewedRound=h[h.length-1].id;state.monitorMode=2;state.monitorPage=0;refreshMonitor();}));
+        panelInfo.monitor={fit:fit};
+        state.monitor=ui.openWindow({classification:WINDOW+'-monitor',title:'AI live monitor',width:fit.width,height:fit.height,x:fit.x,y:fit.y,widgets:ws.map(function(w){return scalePanelWidget(w,fit);}),onClose:function(){state.monitor=null;delete panelInfo.monitor;}});refreshMonitor();}
+    // Advisory release check: never executes downloaded code, uses no credentials,
+    // makes one logical check per park, and reports unknown instead of guessing.
+    var UPDATE_RELEASE_URL='https://api.github.com/repos/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/latest';
+    // Native OpenRCT2 exposes TCP, not HTTPS. This author-operated Railway gateway
+    // returns only a public version string from GitHub; downloads remain on GitHub.
+    var UPDATE_HTTP_URL='http://maglev.proxy.rlwy.net:22871/parkai.php';
+    var UPDATE_TIMEOUT_MS=12000,UPDATE_RETRY_MS=3500;
+    var updateStarted=false,updateStatus='Update: not checked',updateSequence=0,updateSocket=null,updateTimer=null;
+    function parseReleaseVersion(value){if(typeof value!=='string')return null;var m=value.trim().match(/^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/i);return m?[+m[1],+m[2],+m[3]]:null;}
+    function compareReleaseVersions(a,b){var x=parseReleaseVersion(a),y=parseReleaseVersion(b);if(!x||!y)return null;for(var i=0;i<3;i++){if(x[i]!==y[i])return x[i]<y[i]?-1:1;}return 0;}
+    function closeUpdateSocket(){var s=updateSocket;updateSocket=null;if(s)try{s.destroy({});}catch(e){}}
+    function clearUpdateTimer(){var t=updateTimer;updateTimer=null;if(t!==null&&typeof context.clearTimeout==='function')try{context.clearTimeout(t);}catch(e){}}
+    function resetUpdateCheck(){updateSequence++;updateStarted=false;updateStatus='Update: not checked';clearUpdateTimer();closeUpdateSocket();}
+    function checkUpdateOnce(){
+        if(updateStarted||!supported())return;updateStarted=true;var token=++updateSequence,done=false;
+        function current(){return !done&&token===updateSequence;}
+        function finish(version,reason){
+            if(!current())return;done=true;clearUpdateTimer();closeUpdateSocket();
+            var cmp=compareReleaseVersions(VERSION,version),remote=parseReleaseVersion(version);
+            var remoteText=remote?'v'+remote.join('.'):'';
+            updateStatus=cmp===null?'Update: unavailable ('+(reason||'invalid response')+')':
+                cmp<0?'Update: OUTDATED ('+remoteText+')':
+                cmp>0?'Update: AHEAD (public '+remoteText+')':'Update: UP-TO-DATE ('+remoteText+')';
+            console.log('[Park AI] '+updateStatus);refresh();
+        }
+        var http=UPDATE_HTTP_URL.match(/^http:\/\/([a-z0-9.-]+)(?::(\d{1,5}))?(\/[A-Za-z0-9._~\/-]*)?$/i);
+        if(typeof fetch!=='function'&&(!http||typeof network.createSocket!=='function')){finish(null,'no update transport');return;}
+        if(typeof context.setTimeout!=='function'){finish(null,'no timeout API');return;}
+        function schedule(fn,delay){try{updateTimer=context.setTimeout(fn,delay);return true;}catch(e){finish(null,'timer unavailable');return false;}}
+        updateStatus='Update: checking';refresh();
+        // Prefer end-to-end HTTPS when a compatible runtime provides fetch.
+        if(typeof fetch==='function'){
+            if(!schedule(function(){finish(null,'timeout');},UPDATE_TIMEOUT_MS))return;
+            try{fetch(UPDATE_RELEASE_URL,{headers:{Accept:'application/vnd.github+json'},cache:'no-store'}).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.json();}).then(function(r){finish(r&&!r.draft&&!r.prerelease?r.tag_name:null);},function(){finish(null,'network');});}catch(e){finish(null,'network');}return;
+        }
+        // Native TCP transport: one bounded retry for a cold start or transient
+        // connection failure. No redirects, polling, secrets or downloads.
+        var host=http[1],port=http[2]?+http[2]:80,path=http[3]||'/';
+        if(port<1||port>65535){finish(null,'bad endpoint');return;}
+        function attempt(number){
+            if(!current())return;
+            if(!supported()){finish(null,'not in single player');return;}
+            var ended=false,data='';
+            function active(){return current()&&!ended;}
+            function complete(version,reason,retryable){
+                if(!active())return;ended=true;clearUpdateTimer();closeUpdateSocket();
+                if(retryable&&number===1){
+                    updateStatus='Update: retrying';refresh();
+                    schedule(function(){if(!current())return;updateTimer=null;attempt(2);},UPDATE_RETRY_MS);return;
+                }
+                finish(version,reason);
+            }
+            function inspect(closed){
+                if(!active())return;
+                var i=data.indexOf('\r\n\r\n');
+                if(i<0){if(closed)complete(null,data?'invalid response':'connection closed',!data);return;}
+                var head=data.substring(0,i),body=data.substring(i+4),status=head.match(/^HTTP\/1\.[01] (\d{3})(?: |\r|$)/);
+                if(!status){complete(null,'invalid response');return;}
+                var code=+status[1];
+                if(code!==200){
+                    var retryAfter=head.match(/\r\nRetry-After:\s*([^\r\n]+)/i);
+                    var allowRetry=!retryAfter||(/^\d+$/.test(retryAfter[1].trim())&&+retryAfter[1]*1000<=UPDATE_RETRY_MS);
+                    complete(null,'HTTP '+code,allowRetry&&(code===502||code===503||code===504));return;
+                }
+                if(/\r\nTransfer-Encoding:/i.test(head)){complete(null,'invalid response');return;}
+                var lengths=head.match(/\r\nContent-Length:[^\r\n]*/gi)||[],len=null;
+                if(lengths.length){
+                    if(lengths.length!==1||!/^\r\nContent-Length:\s*\d+\s*$/i.test(lengths[0])){complete(null,'invalid response');return;}
+                    len=+lengths[0].split(':')[1];
+                }
+                if((len!==null&&len>64)||body.length>64){complete(null,'response too large');return;}
+                if(len!==null&&body.length>len){complete(null,'invalid response');return;}
+                if(len!==null&&body.length===len)complete(body);
+                else if(closed)complete(len===null?body:null,'incomplete response');
+            }
+            if(!schedule(function(){complete(null,'timeout',true);},UPDATE_TIMEOUT_MS))return;
+            try{
+                var socket=network.createSocket();updateSocket=socket;
+                socket.on('error',function(){complete(null,'network',true);});
+                socket.on('close',function(){inspect(true);});
+                socket.on('data',function(chunk){if(!active())return;data+=String(chunk);if(data.length>4096){complete(null,'response too large');return;}inspect(false);});
+                socket.connect(port,host,function(){if(!active())return;try{socket.write('GET '+path+' HTTP/1.0\r\nHost: '+host+(port===80?'':':'+port)+'\r\nAccept: text/plain\r\nUser-Agent: AutonomousParkAI/'+VERSION+'\r\nConnection: close\r\n\r\n');}catch(e){complete(null,'network',true);}});
+            }catch(e){complete(null,'network',true);}
+        }
+        attempt(1);
+    }
     function main() {
+        loadModules();ensureCatalog(false);
         if (typeof ui !== 'undefined') ui.registerMenuItem('Autonomous Park AI', openWindow);
         context.subscribe('interval.tick', tick);
+        context.subscribe('action.query',function(){if(!catalogState&&supported())ensureCatalog(true);});
+        context.subscribe('action.execute',function(e){if(e&&e.action==='cheatset'&&e.result&&validResult(e.result))invalidateInventory();observeMoneyCheat(e);observeMarketing(e);});
         context.subscribe('map.change', resetPark);
-        context.subscribe('map.save', function(){if(!state.dry)persistPark();});
+        try{context.subscribe('map.changed',function(){if(supported())checkUpdateOnce();});}catch(e){}
+        context.subscribe('map.save', function(){if(!state.dry){if(catalogState)saveCatalog();persistPark();}});
+        if(supported())checkUpdateOnce();
     }
     registerPlugin({ name: 'Autonomous Park AI', version: VERSION, authors: ['Sebastian Meijer'],
         type: 'local', licence: 'See README.md', minApiVersion: 34, targetApiVersion: 34, main: main });
