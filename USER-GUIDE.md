@@ -1,6 +1,6 @@
 # Autonomous Park AI — User Guide
 
-Applies to **v0.20.17**. Built for single-player OpenRCT2 parks.
+Applies to **v0.20.18**. Built for single-player OpenRCT2 parks.
 
 ## 1. Quick start
 
@@ -132,6 +132,10 @@ The AI uses native construction queries and builds track pieces, stations, paths
 
 For growth, the AI first considers the entrance and known normal paths, then wider areas as required. If it has built itself into a corner, it can target a useful new district and plan a corridor in three dimensions. Paths may rise or descend, cross above obstacles as bridges or run underground. Terrain preparation can adjust eligible dry, owned, unoccupied tunnel portal tiles when necessary. Native geometry and edge checks are required; a route can be deferred rather than forcing an invalid connection. Verified connected progress is retained. The AI does not intentionally demolish existing attractions to force a route through.
 
+Water expansion: owned water can be a destination, with elevated bridge/deck path corridors and connected shop, flat-ride and tracked-ride access sites where the game permits. A deck must be above the water, clear at its proposed elevation and legally owned. The AI checks smaller contiguous landings for facilities and compact rides. It does not drain the water. In Balanced/Aggressive, if terrain preparation is enabled and scenario rules allow it, known trees blocking a specific path may be removed through native verified actions; unidentified scenery and protected neighbouring geometry are not cleared. Cleared trees are not recreated if a subsequent path action fails.
+
+The destination-first search can retain a checkpoint across decision rounds; a changed park, profile, construction purpose or an actual geometry change invalidates it. Monitor lines show land/water candidate counts and common rejection categories. A proposed deck is not proof of construction: native acceptance, path edges and completed ride access must still be verified.
+
 When owned area becomes insufficient, land purchase planning evaluates actual candidate construction sites. It requires repeated real site failures and insufficient nearby buildable owned land, checks cash and reserve, and buys only needed eligible tiles. Construction rights are currently used for eligible elevated track; stations and paths require full land ownership. Underground rights purchases are not supported. No project loan is taken for land purchases; completed purchases are not sold back automatically if a subsequent action fails.
 
 ## 8. Scenario strategy and marketing
@@ -189,7 +193,20 @@ Tunnel portal and bridge diagnostics include PORTAL QUERY/VERIFIED/RESTORED and 
 
 Large parks and all-inventions saves can still take time to analyse. The staged catalog, locally focused site searches, cooperative work slices and bounded ranking are intended to improve mobile responsiveness without reducing construction quality or disabling safety checks. Native game calls and individual final checks can still pause the game. A fast phone does not guarantee uninterrupted frame rates.
 
-The Overview update checker performs one advisory version comparison per loaded park where a compatible runtime provides HTTPS or a deliberately configured endpoint. It never installs an update. OpenRCT2 0.5.8's native scripting runtime does not expose a JavaScript HTTPS client; without a compatible fetch implementation or configured endpoint it reports **Update: unavailable (no HTTPS)**. Check the GitHub Releases page manually in that case.
+The Overview update checker performs one logical advisory version comparison per loaded single-player park, preferring direct GitHub HTTPS if a compatible runtime provides fetch. Native OpenRCT2 uses the author's version-only Railway endpoint. It allows up to 12 seconds per attempt and one retry after 3.5 seconds for eligible transient failures. Statuses: **OUTDATED**, **UP-TO-DATE**, **AHEAD** (a build newer than the latest public release), and **unavailable**.
+
+### Optional automatic update notifications
+
+OpenRCT2's native scripting runtime restricts external socket connections. To opt in to update notifications, exit the game and back up your OpenRCT2 user directory's `config.ini` (on Android, normally `openrct2-user/config.ini`). In the existing `[plugin]` section, set:
+
+```ini
+[plugin]
+allowed_hosts = "maglev.proxy.rlwy.net"
+```
+
+If `allowed_hosts` already contains entries, **append** `maglev.proxy.rlwy.net` to the comma-separated list (no spaces); do not remove your other settings or add a duplicate section. Restart OpenRCT2. Enter only the hostname, not a URL or port. This is a global OpenRCT2 plugin permission: all installed plugins can access that hostname, which may serve multiple Railway services. Only opt in if you trust your installed plugins. It is not required for park automation.
+
+The checker uses an author-operated, read-only Railway endpoint to retrieve the latest public GitHub version. It retries once on eligible temporary failures. The native connection is plain HTTP and the response is **advisory only**; always verify and download releases from GitHub over HTTPS. Nothing is installed automatically, and no credentials are required. If the checker is unavailable, the AI continues to operate normally. Free-tier limits and cold starts can affect the endpoint's availability.
 
 If the AI seems stuck:
 1. Check that the scheduler is running, the game is unpaused and the relevant modules are enabled.
