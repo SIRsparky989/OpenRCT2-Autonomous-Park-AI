@@ -6,36 +6,59 @@ Sit back, relax, and watch the AI take control. Come and see for yourself!
 
 Autonomous Park AI is an experimental single-player OpenRCT2 plugin that builds, manages and develops your park. Watch it make decisions, invest in new attractions, build roller coasters piece by piece and discover how differently a park can grow without your help.
 
-The plugin includes **493 integrated track design candidates**, procedural coaster generation and three AI playstyles. It can manage an entire park or act as a standalone finance, pricing or ATM helper.
+The plugin combines **493 integrated track design candidates**, procedural coaster generation, persistent learning and three AI playstyles. It can manage an entire park or act as a standalone finance, pricing or ATM helper. You can also build your own coasters and let the AI learn from your designs.
 
-**Latest release: [v0.22.2 — Modular Architecture, Global Learning & Terrain Recovery](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.22.2)**
+**Latest release: [v0.22.12 — Learning AI, Smarter Construction & Park Expansion](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.22.12)**
 
-[**Download the installation ZIP**](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/download/v0.22.2/OpenRCT2-Autonomous-Park-AI-v0.22.2-Public-Release.zip)
+[**Download the installation ZIP**](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/download/v0.22.12/OpenRCT2-Autonomous-Park-AI-v0.22.12-Public-Release.zip)
 
-> New to the plugin? Start with the installation instructions below. The [User Guide](USER-GUIDE.md) covers the earlier automation settings; the new learning and terrain recovery features are explained on this page.
+> New to the plugin? Start with [installation](#installation) and [training your own AI](#train-your-own-coaster-ai). The [User Guide](USER-GUIDE.md) covers earlier automation settings; this page explains the newer behaviour.
 
-## What's new in v0.22.2
+## What's new in v0.22.12
 
-This is the first public release of the rebuilt v0.22 architecture. The project is no longer developed as a single monolithic engine: it is divided into **111 dedicated modular engines across 12 functional domains**, working together through central orchestration. The installation still consists of a single self-contained JavaScript plugin.
+The v0.22 modular rebuild has grown to **126 dedicated engines**. The public installation still consists of a single self-contained JavaScript plugin.
 
-### An AI that remembers and learns
+### An AI that grows with experience
 
 - **Persistent global learning:** keeps measured coaster outcomes and confirmed design failures across parks and game restarts on the same OpenRCT2 installation. Temporary placement, budget and terrain failures are not treated as globally bad designs.
-- **Existing coaster observation:** reads supported, rated closed-circuit coasters already present in scenarios.
-- **Player-built coaster observation:** learns from supported rated designs created or edited by the player, including track geometry, underground portions and measured excitement, intensity and nausea. Observation does not take ownership of or modify those rides.
-- **Creative track generation:** uses compatible learned track combinations and encourages elevation changes, drops, banking, mixed turn directions, crossings and terrain integration instead of repetitive flat circuits. The learned preferences influence procedural design selection; improved ratings are not guaranteed.
-- **Knowledge backup and transfer:** preserve compatible learning data through plugin upgrades, create local backups and export/import knowledge between installations using a saved park.
+- **Existing and player-built track observation:** learns from compatible, fully measured layouts, including supported circuits and open/shuttle modes where the native API exposes reliable geometry and test data.
+- **Creative procedural design:** incorporates compatible learned track combinations and encourages meaningful elevation changes, drops, banking, mixed turn directions, crossings and terrain integration. It does not simply reproduce every layout it observes.
+- **Renovation learning:** compares compatible before-and-after ride measurements, including ordinary brakes, block brakes and boosters. A selection trace helps diagnose which learned features influence an AI-built coaster.
+- **Knowledge backup and transfer:** preserve supported learning data during compatible updates, create local backups and export/import knowledge between installations using a saved park.
 
-### A more aware park manager
+### Construction comes first
 
-- **Guest awareness:** samples hunger, thirst and toilet needs, considers the available capacity and distribution of facilities, and prioritises additional services when demand justifies them. Native construction rules, research, budgets and other limits still apply.
-- **Persistent terrain recovery:** records original heights and slopes changed by eligible AI track construction. If an AI ride is subsequently demolished and removal is verified, recovery can restore its recorded terrain, including after saving and reloading the park. Temporarily blocked tiles can be retried; newer terrain changes and existing infrastructure are protected where identifiable.
+- **Background land search:** land and construction-rights searches now progress in independent cooperative work slices without monopolising the regular ride-planning cycle. A feasible new ride on existing park land takes precedence over a speculative land purchase.
+- **Connected park expansion:** acquire eligible, affordable land and construction rights for reachable new districts. Plan slopes, bridges and dry tunnels where useful. Purchased rights and route geometry are rechecked before native construction.
+- **Vertical construction:** consider usable space above existing obstacles, over water or underground while respecting native height limits, clearance, construction rights and scenario restrictions.
+- **Adaptive queues:** plan queue capacity around ride type, estimated throughput and observed demand; eligible existing queues can be resized while preserving connections.
+- **Ride recovery:** distinguish technical incidents and meaningful design failures, try supported targeted improvements when appropriate and require fresh tests. Some compatible circuits can receive station-approach braking improvements; some verified AI-built open-track endpoints can be extended. Improvements are conditional and do not guarantee crash prevention.
+- **Persistent terrain recovery:** recorded, eligible AI construction terrain edits can be restored after verified demolition or failed-build rollback. Unknown terrain and newer edits are not guessed or overwritten.
 
-### What the modular rebuild means
+### A more responsive park manager
 
-The separate motors cover responsibilities such as park observation, planning, finance, research, guest needs, construction, terrain, maintenance, learning and the interface. Clearer responsibilities and targeted regression tests make it easier to improve a motor without unintentionally breaking unrelated behaviour.
+- **Guest awareness:** consider sampled hunger, thirst and toilet needs, facility capacity and distribution when prioritising new services.
+- **Dynamic management:** construction counts are flexible targets rather than rigid park-wide quotas; advertising, staffing, research and finance use demand, operating conditions and available reserves. All three playstyles retain different preferences.
+- **Existing safeguards:** native prices, research availability, scenario restrictions and coaster quality limits still apply. The AI needs a viable site, supported design, reachable access and sufficient funds.
+- **Independent modular engines:** focused responsibilities and targeted regression tests make it easier to improve a motor without unintentionally breaking unrelated behaviour.
 
-The rebuild is designed to preserve existing functionality while providing a more maintainable foundation for future development.
+### Train your own coaster AI
+
+**Do not expect spectacular coasters immediately after installing the plugin.** A fresh installation starts with basic design rules, built-in design candidates and little or no accumulated local experience. Early procedural designs can be simple, repetitive, too short, poorly rated or unsuccessful. This is expected, and improving that behaviour remains an ongoing part of development.
+
+The coaster builder is a rule-based, adaptive system with persistent local knowledge, not a fully trained general-purpose AI. It records measured successes and meaningful failures, then uses those results to influence later procedural designs. It can also learn by watching compatible attractions already in a scenario and those you build yourself.
+
+**You are encouraged to train it yourself:**
+
+1. Open **Modules → Learning & awareness**.
+2. Enable **Global track learning (all parks)**, **Observe existing / player tracks** and **Creative course preferences**.
+3. Build your own roller coasters in any suitable park or create a dedicated sandbox training park. Experiment with layouts, drops, banked turns, inversions, terrain, ordinary brakes, block brakes and boosters.
+4. Complete a native ride test and wait for valid excitement, intensity and nausea ratings. Open the ride when appropriate. For renovation comparisons, let the observer capture the original measurements before modifying and retesting it.
+5. Keep the game unpaused, leave Analyse only off and give the observer time to record the results. You can stop automatic park building while you design; the passive observation motor still operates.
+
+There is no required number of training rides and no guarantee of better ratings after a fixed number of examples. Whole-ride measurements show correlations, not the isolated effect of a track piece. A useful feature is reused only when supported by the ride type, design generator and park conditions.
+
+Learning is local to your installation and persists across parks, restarts and compatible updates. The public ZIP **does not contain my personal training data**. Your AI develops its own experience. Keep your learning storage and consider backing it up before updating.
 
 ## Earlier improvements from v0.20.18
 
@@ -99,7 +122,7 @@ Open **Modules → Learning & awareness** to configure global track learning, ob
 
 Imports deduplicate exact measured results rather than counting them twice. Existing compatible knowledge is checkpointed before an upgrade and before an import. Local backups are stored in the same shared storage file, so a separate exported park is useful for device migration and disaster recovery. Anyone you share an exported park with can receive its learning snapshot.
 
-The current observer supports rated closed circuits, not incomplete or open-ended shuttle tracks. Whole-ride ratings show associations between design features and results, not the isolated effect of each track piece. Player attribution and post-edit rating freshness still have limitations.
+The current observer supports fully measured closed circuits and supported open/shuttle operating modes when native geometry and fresh test results can be verified. Incomplete, untested or unsupported layouts are not treated as verified evidence. Whole-ride ratings show associations rather than isolated track-piece effects. Player attribution and post-edit rating freshness still have limitations. Observation itself is read-only; separate enabled recovery features can attempt eligible native ride edits. The portable knowledge snapshot covers supported learning data, not every supplementary diagnostic or recovery record; keep a full backup of `plugin.store.json` for those records.
 
 ### Terrain recovery
 
@@ -120,9 +143,11 @@ Flat rides, shops and ordinary path construction are not restricted by the track
 
 This is an experimental public release. The plugin is still actively developed, with regular updates planned. Expect occasional unexpected decisions, construction failures and performance limitations. Native scenario and construction rules remain authoritative; winning every scenario is not guaranteed.
 
-The current v0.22.2 development build passed **39 automated JavaScript regression test groups**, including compatibility, learning, knowledge transfer and terrain recovery checks. Initial real-game testing has confirmed that global learning records and observations of player-built coasters are being collected.
+The v0.22.12 build passed **107 automated regression test groups** (106 standard mock regression groups plus one opt-in check against real retained training data). The source audit also verified that 117 of the 126 engines were byte-identical to v0.22.11, with nine deliberately adapted for this hotfix. These are primarily simulated native-interface tests, not 107 live game playthroughs.
 
-These checks do not replace native OpenRCT2 testing. Terrain recovery after demolition and save/reload, coaster generation across ride types, rating freshness, water expansion, mobile performance and long-running stability remain under active field testing.
+**Observed in live gameplay:** Pokey Park initially struggled to expand. With v0.22.12, it added attractions within the original boundaries and later created a raised access route across the road to a new coaster over the water. By 31 May, year 1, the reported park had 467 guests. This is evidence of successful expansion in that particular field test, not a guarantee of success in every scenario. Earlier player training also confirmed that measured coaster observations were being retained.
+
+**Known limitations:** early coaster designs are often basic; unusual geometry and restricted scenarios can still lead to lengthy searches or failed native actions. Background work is cooperatively scheduled, not a separate CPU thread; mobile performance may vary. Track generation across ride types, long-term expansion, underground path planning, incident recovery, rating freshness, save/reload recovery and long-duration stability still need continued real-game testing. The AI cannot guarantee profitable rides, crash-free operation or scenario completion.
 
 The optional update checker was previously confirmed in actual Android gameplay.
 
@@ -132,7 +157,7 @@ Thank you to @flamerunner801-tech for reporting the empty-sandbox construction p
 
 ### Reporting issues
 
-Please include your OpenRCT2 and plugin versions, platform/device, scenario, AI style, track source, relevant module settings, and a screenshot of **Live monitor → Last construction failure** or **Show execution**. A small reproducible save is particularly useful. [Report an issue](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/issues).
+Please include your OpenRCT2 and plugin versions, platform/device, scenario, AI style, track source, relevant module settings, and a screenshot of **Live monitor → Last construction failure** or **Show execution**. A small reproducible save is particularly useful. For learning questions, mention whether the observation and creativity modules are enabled, whether the ride has fresh completed test results, and whether the installation contains prior knowledge. Only share a learning snapshot or storage file if you intentionally want to share that data. [Report an issue](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/issues).
 
 Back up your park before experimenting. The AI can modify terrain, spend park funds and remove its own failed rides when authorised. In-game actions are not automatically undone when automation stops.
 
