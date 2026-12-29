@@ -222,14 +222,22 @@ Bug reports, suggestions and contributions are always welcome!
 
 ### Acknowledgements and references
 
-Special thanks to the creators and maintainers of the following open-source projects:
+Special thanks to the creators and maintainers of the following projects and reference sources:
 
 - **[OpenRCT2 Price Manager](https://github.com/Sadret/openrct2-price-manager) — Sadret.** Functional inspiration for automatic ride, shop and admission pricing, including weather-sensitive pricing.
 - **[Ride Price Manager](https://github.com/mgovea/openrct2-ride-price-manager) — mgovea.** The original Ride Price Manager project, also acknowledged by Sadret.
 - **[Live Ride Measurements](https://github.com/Phelicks/openrct2-live-ride-measurements) — Felix Janus (Phelicks).** Inspiration and reference for the independently implemented live telemetry motors.
+- **[Ride Stat Requirements](https://github.com/t-milan/OpenRCT2-Ride-Stat-Requirements) — t-milan.** Type-specific ride requirement data adapted under its MIT license; the complete original license notice is retained in the source motor and bundled installation JavaScript. No original implementation code was imported.
+- **[Proximity Boost Counter](https://github.com/RYJASM/proximity-boost-counter) — RYJASM.** Inspiration for local proximity and ride-context analysis.
+- **[Park Heatmap](https://github.com/jacobjordan94/openrct2-park-heatmap) — jacobjordan94.** Inspiration for park-wide guest-demand and spatial analysis.
+- **[Ride & Stall Throughput / Price Notifier](https://github.com/gabrielchcosta/OpenRCT2-Ride-Stall-Throughput-Price-Notifier-Plugin) — gabrielchcosta.** Inspiration for throughput observations and pricing advice.
+- **[Enhanced Pathfinding System](https://github.com/StixsmasterHD4k/Enhanced-Pathfinding-System) — StixsmasterHD4k.** Inspiration for path connectivity analysis.
+- **[Guest Statistics](https://github.com/kendfrey/openrct2-guest-statistics) — kendfrey.** Inspiration for guest statistics and sampled visitor awareness.
 - **[OpenRCT2](https://github.com/OpenRCT2/OpenRCT2) — the OpenRCT2 developers and contributors.** The scripting API and [v0.5.8 game-engine source](https://github.com/OpenRCT2/OpenRCT2/tree/v0.5.8) were consulted to understand native pricing, guest and ride mechanics, track placement, terrain clearance and footpath connections.
 
 The pricing logic in Autonomous Park AI was implemented for this plugin using the OpenRCT2 API and native game mechanics; the two Price Manager plugins are credited as inspiration and references, not as bundled dependencies. The cited projects retain their own licenses and copyright notices.
+
+The proximity, heatmap, throughput, path-connectivity and guest-statistics motors are independently written implementations inspired by the five reference plugins listed above. Their original implementation code is not distributed with Autonomous Park AI. The Ride Stat Requirements data is the separately acknowledged MIT-licensed adaptation. None of these standalone reference plugins is required to run Autonomous Park AI.
 
 Thanks also to the OpenRCT2 community for testing, feedback and bug reports.
 
