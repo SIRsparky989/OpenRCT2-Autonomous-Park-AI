@@ -8,15 +8,58 @@ Autonomous Park AI is an experimental single-player OpenRCT2 plugin that builds,
 
 The plugin combines **493 integrated track design candidates**, procedural coaster generation, persistent learning and three AI playstyles. It can manage an entire park or act as a standalone finance, pricing or ATM helper. You can also build your own coasters and let the AI learn from your designs.
 
-**Latest release: [v0.22.12 — Learning AI, Smarter Construction & Park Expansion](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.22.12)**
+**Latest release (Public Preview): [v0.28.1 — Attraction First, Spatial Intelligence & Coaster Evolution](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.28.1)**
 
-[**Download the installation ZIP**](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/download/v0.22.12/OpenRCT2-Autonomous-Park-AI-v0.22.12-Public-Release.zip)
+[**Download the public preview installation ZIP**](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/download/v0.28.1/OpenRCT2-Autonomous-Park-AI-v0.28.1-Public-Release.zip)
+
+Previous public release: [v0.22.12](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.22.12).
+
+> **Experimental preview:** this build has substantial new functionality but known regressions in coaster quality, continuous growth and renovation. Read the [release notes](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.28.1) and back up your park and learning data before updating.
 
 > New to the plugin? Start with [installation](#installation) and [training your own AI](#train-your-own-coaster-ai). The [User Guide](USER-GUIDE.md) covers earlier automation settings; this page explains the newer behaviour.
 
-## What's new in v0.22.12
+## What's new in v0.28.1
 
-The v0.22 modular rebuild has grown to **126 dedicated engines**. The public installation still consists of a single self-contained JavaScript plugin.
+The modular architecture now consists of **156 dedicated engines**, after 20 development versions since the last public release. The installation remains a single self-contained JavaScript plugin.
+
+| Specification | v0.22.12 | v0.28.1 |
+| --- | ---: | ---: |
+| Dedicated engines | 126 | 156 (+30) |
+| Automated regression groups passed | 107 | 222 (+115) |
+
+The built-in library contains 493 track design candidates. The catalog audit covers 44 native coaster type IDs; this does not establish that every type or layout can be built. Three playstyles and four track source modes are available. OpenRCT2 scripting API 34 or later is required; single-player only.
+
+**Testing scope:** the 222 regression groups primarily use simulated native interfaces (including retained learning data), not 222 real-game playthroughs. The exact v0.28.1 build still needs end-to-end native OpenRCT2/Android field testing.
+
+- **Attraction First:** reserve the researched, affordable attraction, complete footprint and budget before planning its access. Build connected paths, bridges and dry tunnels for a concrete destination rather than dispatching speculative road extensions or land purchases. The physical build currently creates access before the reserved ride.
+- **Spatial intelligence:** use terrain, water, elevation, occupancy and land/construction rights in three dimensions. The independent access engine no longer uses the old 48-tile search limit.
+- **Coaster engineering:** Creative Course Composer, varied lift/drop configurations, contextual custom/prebuilt choices, audited native ride-type coverage and soft dynamic coaster mix targets.
+- **Learning:** live ride measurements, Training Academy, explicit lessons and rejections, before/after comparisons, and more contextual handling of poor outcomes. Learning is local and heuristic, not a fully trained general-purpose AI.
+- **Recovery:** station-preserving geometry changes and fresh tests for eligible verified rides, with protected repair journals and rollback checks.
+- **Diagnostics:** learning dashboard, catalog audit, telemetry, selection reasons and network status.
+
+### Known issues — not fully resolved
+
+- **Coaster quality:** custom layouts can still be basic, repetitive, too short, too flat or poorly rated, even after training. Positive learning evidence does not guarantee better rides.
+- **Global Learning:** prior parks sometimes resumed coaster construction when Global was disabled. The ranking and rejection logic has been revised, but reliable behaviour with accumulated knowledge remains unverified.
+- **Stalled growth:** some parks spent long periods searching locations or ranking candidates despite adequate funds and available space, sometimes without a recorded failure. Long-duration reliability and mobile performance still need work.
+- **Failed or closed rides:** repair and retest systems exist, but low-rated tracks may remain closed or in test mode without effective renovation. Interrupted/unverified repair journals may intentionally retain protection. Editor interactions, save/reload and autonomous recovery need further testing.
+- **Park usage:** earlier development builds sometimes generated unproductive roads or concentrated growth in a small area. The new attraction-first route/footprint tests pass in simulation; native park-wide behaviour remains to be confirmed. Existing roads are not automatically deleted, and failed native access may leave a reusable path prefix.
+
+### Development roadmap
+
+1. Reliable, continuous growth in fair-money and cheat-enabled parks, with clear reasons for deferred construction.
+2. More varied and worthwhile coaster layouts, guided by measured outcomes and successful designs.
+3. Reliable automatic renovation, crash recovery and retesting, including editor interruptions and save/reload.
+4. Consistent Global Learning that benefits selection without type-wide rejection or suppressing viable experiments.
+5. Purposeful use of the whole park, including water, underground and elevated access, without unnecessary paths or land purchases.
+6. Further native ride-type/vehicle coverage, adaptive queues, guest management, mobile performance and diagnostics.
+
+These are development priorities, not guaranteed features or release dates. Read the [complete v0.28.1 release notes](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.28.1) for the full change history and limitations.
+
+## What's new in v0.22.12 (previous release)
+
+At the time of the previous release, the v0.22 modular rebuild had grown to **126 dedicated engines**. The public installation consisted of a single self-contained JavaScript plugin.
 
 ### An AI that grows with experience
 
@@ -79,11 +122,11 @@ These established automation features remain part of the current release.
 - **Faster startup and mobile improvements:** gradually admit newly available rides, index tracks in batches, bound expensive searches and navigate compact, paged windows.
 - **Advisory update checker:** check the latest release once per park load where the runtime supports it.
 
-See the [User Guide](USER-GUIDE.md) for all settings and the [Release Notes](RELEASE-NOTES.md) for the full update summary.
+See the [User Guide](USER-GUIDE.md) for earlier settings, the [v0.28.1 release notes](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.28.1) for the current update, and [earlier release notes](RELEASE-NOTES.md) for previous changes.
 
 ## Installation
 
-1. Download the plugin ZIP from the [latest GitHub release](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/latest). Use the release ZIP rather than the repository's source-code ZIP.
+1. Download the [public preview installation ZIP](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/download/v0.28.1/OpenRCT2-Autonomous-Park-AI-v0.28.1-Public-Release.zip) or the [previous release](https://github.com/SIRsparky989/OpenRCT2-Autonomous-Park-AI/releases/tag/v0.22.12). Use the installation ZIP rather than the repository's source-code ZIP.
 2. Extract **OpenRCT2-Autonomous-Park-AI.js** into your OpenRCT2 plugin directory.
 3. Restart OpenRCT2, then open a single-player park.
 4. Open **Autonomous Park AI** from the in-game plugin menu.
@@ -106,7 +149,7 @@ allowed_hosts = "maglev.proxy.rlwy.net"
 
 If `allowed_hosts` already contains entries, **append** `maglev.proxy.rlwy.net` to the comma-separated list (no spaces); do not remove your other settings or add a duplicate section. Restart OpenRCT2. Enter only the hostname, not a URL or port. This is a global OpenRCT2 plugin permission: all installed plugins can access that hostname, which may serve multiple Railway services. Only opt in if you trust your installed plugins. It is not required for park automation.
 
-The checker uses an author-operated, read-only Railway endpoint to retrieve the latest public GitHub version. It retries once on eligible temporary failures. The native connection is plain HTTP and the response is **advisory only**; always verify and download releases from GitHub over HTTPS. Nothing is installed automatically, and no credentials are required. If the checker is unavailable, the AI continues to operate normally. Free-tier limits and cold starts can affect the endpoint's availability.
+The checker uses an author-operated, read-only Railway endpoint to retrieve the latest public GitHub version. GitHub pre-releases may not appear in the latest-release endpoint; preview users should check the releases page manually. It retries once on eligible temporary failures. The native connection is plain HTTP and the response is **advisory only**; always verify and download releases from GitHub over HTTPS. Nothing is installed automatically, and no credentials are required. If the checker is unavailable, the AI continues to operate normally. Free-tier limits and cold starts can affect the endpoint's availability.
 
 ## Learning & awareness
 
@@ -122,6 +165,8 @@ Open **Modules → Learning & awareness** to configure global track learning, ob
 
 Imports deduplicate exact measured results rather than counting them twice. Existing compatible knowledge is checkpointed before an upgrade and before an import. Local backups are stored in the same shared storage file, so a separate exported park is useful for device migration and disaster recovery. Anyone you share an exported park with can receive its learning snapshot.
 
+The Training Academy also supports explicit lessons and rejections, with verified before/after renovation comparisons for supported rides. Use completed native tests and fresh ratings; do not treat a temporary placement or funding failure as proof of a poor layout.
+
 The current observer supports fully measured closed circuits and supported open/shuttle operating modes when native geometry and fresh test results can be verified. Incomplete, untested or unsupported layouts are not treated as verified evidence. Whole-ride ratings show associations rather than isolated track-piece effects. Player attribution and post-edit rating freshness still have limitations. Observation itself is read-only; separate enabled recovery features can attempt eligible native ride edits. The portable knowledge snapshot covers supported learning data, not every supplementary diagnostic or recovery record; keep a full backup of `plugin.store.json` for those records.
 
 ### Terrain recovery
@@ -132,7 +177,7 @@ Recovery is limited to recorded land edits linked to verified AI construction an
 
 | Mode | Behaviour |
 | --- | --- |
-| Mixed (default) | Use integrated designs and supported AI-generated layouts. |
+| Mixed (custom-first, default) | Prefer supported AI-generated layouts while keeping suitable integrated designs eligible. |
 | Prebuilt only | Use the integrated library for tracked rides, without procedural fallback. |
 | Adaptive | Allow supported adaptations of integrated layouts alongside procedural layouts. |
 | Procedural only | Generate supported layouts without using the integrated library. |
@@ -143,7 +188,7 @@ Flat rides, shops and ordinary path construction are not restricted by the track
 
 This is an experimental public release. The plugin is still actively developed, with regular updates planned. Expect occasional unexpected decisions, construction failures and performance limitations. Native scenario and construction rules remain authoritative; winning every scenario is not guaranteed.
 
-The v0.22.12 build passed **107 automated regression test groups** (106 standard mock regression groups plus one opt-in check against real retained training data). The source audit also verified that 117 of the 126 engines were byte-identical to v0.22.11, with nine deliberately adapted for this hotfix. These are primarily simulated native-interface tests, not 107 live game playthroughs.
+The v0.28.1 public preview passed **222 automated regression groups**, including checks using retained developer training data. The build is reproducible and passed ES5 syntax and source audits. These are primarily simulated native-interface tests, not 222 live game playthroughs. The exact preview has not yet been verified end-to-end in native OpenRCT2/Android. Earlier field tests found both successful coaster/bridge construction and stalled development, weak coasters and incomplete recovery. v0.28.1 aims to address the speculative road problem but needs field confirmation.
 
 **Observed in live gameplay:** Pokey Park initially struggled to expand. With v0.22.12, it added attractions within the original boundaries and later created a raised access route across the road to a new coaster over the water. By 31 May, year 1, the reported park had 467 guests. This is evidence of successful expansion in that particular field test, not a guarantee of success in every scenario. Earlier player training also confirmed that measured coaster observations were being retained.
 
@@ -181,6 +226,7 @@ Special thanks to the creators and maintainers of the following open-source proj
 
 - **[OpenRCT2 Price Manager](https://github.com/Sadret/openrct2-price-manager) — Sadret.** Functional inspiration for automatic ride, shop and admission pricing, including weather-sensitive pricing.
 - **[Ride Price Manager](https://github.com/mgovea/openrct2-ride-price-manager) — mgovea.** The original Ride Price Manager project, also acknowledged by Sadret.
+- **[Live Ride Measurements](https://github.com/Phelicks/openrct2-live-ride-measurements) — Felix Janus (Phelicks).** Inspiration and reference for the independently implemented live telemetry motors.
 - **[OpenRCT2](https://github.com/OpenRCT2/OpenRCT2) — the OpenRCT2 developers and contributors.** The scripting API and [v0.5.8 game-engine source](https://github.com/OpenRCT2/OpenRCT2/tree/v0.5.8) were consulted to understand native pricing, guest and ride mechanics, track placement, terrain clearance and footpath connections.
 
 The pricing logic in Autonomous Park AI was implemented for this plugin using the OpenRCT2 API and native game mechanics; the two Price Manager plugins are credited as inspiration and references, not as bundled dependencies. The cited projects retain their own licenses and copyright notices.
