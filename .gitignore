@@ -1,0 +1,9 @@
+node_modules/
+*.park
+*.sv4
+*.sv6
+plugin.store*.json
+private-fixtures/
+*.log
+.env
+.env.*

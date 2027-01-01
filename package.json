@@ -1,0 +1,14 @@
+{
+  "name": "openrct2-autonomous-park-ai",
+  "version": "0.41.2",
+  "private": true,
+  "description": "Development tools for the OpenRCT2 Autonomous Park AI plugin",
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "verify:release": "node scripts/verify-release.cjs",
+    "test": "node tests/regression.cjs && node tests/source-audit.cjs"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

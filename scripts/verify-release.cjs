@@ -1,0 +1,14 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { build } = require('./build.cjs');
+const file = path.join(__dirname, '..', 'OpenRCT2-Autonomous-Park-AI.js');
+const actual = fs.readFileSync(file);
+const expected = 'bf53302500ecb4db10ac59c9b00d52eb2f100487f4708bc37585ffaee1869be2';
+assert(actual.equals(Buffer.from(build(), 'utf8')), 'Committed installable JS differs from the generated build.');
+const hash = crypto.createHash('sha256').update(actual).digest('hex');
+assert.equal(hash, expected, 'Installable JS differs from the released v0.41.2 Recovery runtime.');
+console.log('PASS reproducible v0.41.2 release bundle');
+console.log('SHA-256: ' + hash);

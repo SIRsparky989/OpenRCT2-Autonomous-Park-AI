@@ -138,7 +138,20 @@ OpenRCT2 scripting API 34 or later is required; the runtime targets API 34. Sing
 
 ### Optional release-update check
 
-The in-game status can check the public release version if the update service is reachable. If you choose to enable the optional network check, add `maglev.proxy.rlwy.net` to the global `allowed_hosts` in OpenRCT2's configuration (preserve existing allowed entries, comma-separated). The endpoint is a version-status service, not part of gameplay. It uses HTTP; status information is advisory, never an installer, and does not upload your park/learning data. The HTTPS GitHub release page remains the authoritative source. The plugin works without network access.
+The in-game status can check the public release version if the update service is reachable. If you choose to enable the optional network check, add `maglev.proxy.rlwy.net` to the global `allowed_hosts` in OpenRCT2's configuration (preserve existing allowed entries, comma-separated). The endpoint is a version-status service, not part of gameplay. On native runtimes without a compatible HTTPS fetch API the request uses unencrypted HTTP, disclosing the connecting IP address to the service/network and the plugin version in its User-Agent. The version response is not authenticated end-to-end. Status information is advisory, never an installer, and the request does not include park/learning data. **If you prefer no HTTP traffic, do not allow this host; use the HTTPS GitHub release page manually.** The plugin works without network access. See the [network review](docs/REVIEW-v0.41.2.md#network-update-check) for the API limitation and future direction.
+
+## Public source and reproducible development
+
+The complete v0.41.2 Recovery modular source is now published in [src/](src/), with the [build script](scripts/build.cjs), [motor manifest](motor-manifest.json), [regression tests](tests/regression.cjs) and required reference snapshots. The single root JavaScript file is generated from these sources; it is intended for installation, not hand editing.
+
+Developers can reproduce and check the exact public installation JavaScript using Node.js 24:
+```sh
+npm run verify:release
+npm run build
+npm test
+```
+
+No npm dependencies or OpenRCT2 installation are needed for these mocked tests. See [development and contribution instructions](docs/DEVELOPMENT.md) and the [v0.41.2 error-handling and network review](docs/REVIEW-v0.41.2.md). The repository now provides a public source baseline for future diffs; this does not retroactively recreate private intermediate commit history. The already published release ZIP and tag remain unchanged.
 
 ## Development and verification
 

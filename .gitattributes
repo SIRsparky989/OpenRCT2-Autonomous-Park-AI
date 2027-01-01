@@ -1,0 +1,6 @@
+# Preserve the release bundle and source line endings across platforms.
+*.js text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.js.txt text eol=lf
+*.md text eol=lf
