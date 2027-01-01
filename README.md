@@ -60,6 +60,15 @@ Advice is applied in Autonomous mode. Scenario learning and individual track lea
 - **Learning** provides ride-learning and telemetry information. The individual Training Academy can learn from your own coaster designs.
 - The experimental Memory diagnostic from development v0.41.0–0.41.1 was removed; it was not reliable per-motor RAM profiling. All scenario and individual track memory remain.
 
+### Running a clean autonomous benchmark
+
+> [!IMPORTANT]
+> **Do not intervene if you want the AI to complete a scenario independently and learn from the result.** Start a fresh scenario in **Autonomous / Learn & apply** during the first quarter of the first in-game month, and let the AI run until the native scenario is won or failed. Avoid building, removing or modifying attractions, paths or terrain yourself, buying land manually, using cheats, or changing the AI mode or play style during the attempt. Even a single manual ride removal can invalidate the run as autonomous learning evidence.
+>
+> Detected manual intervention can mark the attempt as mixed. Its result remains visible in Scenario Intelligence, but is excluded from strategy advice. Let failures happen too: a clean failed attempt is valuable learning evidence. Detection is best-effort, not a guarantee that every intervention will be detected.
+>
+> If you deliberately want to help the AI learn from your own decisions, start a separate fresh scenario in **Player training / Learn & apply** instead. Human construction in that mode is intentional and a compatible completed demonstration can be used as learning evidence.
+
 ### Teaching your AI
 
 Start a fresh scenario in **Player training / Learn & apply**. You build the park, while the AI manages its enabled non-construction services and observes how you develop it. Play through the native outcome. Then start another fresh attempt in **Autonomous / Learn & apply**.
