@@ -19,7 +19,7 @@ function fixture(mode,attack,training){
  const context={mode:'normal' ,paused:false,subscribe:(n,f)=>{hooks[n]=f;},getAllObjects:t=>t==='ride'?[{index:0,identifier:'test.twist',legacyIdentifier:'twist'}]:t==='station'?[{index:0}]:[],
  getTrackSegment:t=>({type:t,elements:[{x:0,y:0,z:0}]}),sharedStorage:{get(k){storageReads++;if(training&&k==='autonomousParkAI.globalLearning.v1'&&legacyMemory)return legacyMemory;throw Error('storage must not be used');}},getParkStorage(){storageReads++;throw Error('storage must not be used');},
  queryAction(n,a,cb){native.push(['query',n,a]);cb({error:0,cost:0});},
- executeAction(n,a,cb){native.push(['execute',n,a]);if(n==='parksetparameter')flags.open=a.parameter===1;if(n==='parksetloan')park.bankLoan=a.value;if(n==='parksetresearchfunding')park.research.funding=a.fundingAmount;cb({error:0,cost:0});}};
+ executeAction(n,a,cb){native.push(['execute',n,a]);if(n==='parksetparameter')flags.open=a.parameter===1;if(n==='parksetloan')park.bankLoan=a.value;if(n==='parksetresearchfunding'){park.research.funding=a.fundingAmount;park.research.priorities=['transport','gentle','rollercoaster','thrill','water','shop','scenery'].filter((_,i)=>a.priorities&(1<<i));}cb({error:0,cost:0});}};
  const env={context,map,park,date:dt,scenario:{name:'Test',status:'inProgress',objective:{type:'guestsBy',guests:250,year:1},parkRatingWarningDays:0},network:{mode:'none',createSocket(){
     socketCount++;closed=false;let ev={};host={};vm.createContext(host);vm.runInContext(mirror,host);vm.runInContext(fs.readFileSync(path.join(root,'host/ui.js'),'utf8'),host);vm.runInContext(core,host);
     const s={on(n,f){ev[n]=f;return s;},connect(p,h,cb){assert.equal(p,47848);assert.equal(h,'127.0.0.1');queue.push(cb);return s;},
@@ -92,7 +92,7 @@ assert(frames.some(f=>f.kind==='run'));const main=windows.find(w=>w.classificati
  act(main,'toggle');for(let i=0;i<400;i++)step();
  assert(get(main,'status').text.includes('RUNNING'),get(main,'status').text);
  if(mode===0)assert(!native.some(a=>a[0]==='execute'));
- else{assert(native.some(a=>a[0]==='execute'&&a[1]==='parksetparameter'));assert(native.every(a=>a[0]!=='execute'||['parksetparameter','parksetloan','parksetresearchfunding','staffhire','ridesetprice','parksetentrancefee','parkmarketing'].includes(a[1])));}
+ else{assert(native.some(a=>a[0]==='execute'&&a[1]==='parksetparameter'));assert(native.filter(a=>a[0]==='execute'&&a[1]==='parksetresearchfunding').length<=1,'Repeated research caused by stale metadata');assert(native.every(a=>a[0]!=='execute'||['parksetparameter','parksetloan','parksetresearchfunding','staffhire','ridesetprice','parksetentrancefee','parkmarketing'].includes(a[1])));}
  console.log('PASS actual lightweight bridge to original isolated engine: mode '+mode+' native events '+native.length);
  assert(frames.filter(f=>f.kind==='run').some(f=>f.rows.length===0),'unchanged tile deltas must not be sent again');
  console.log('PASS steady-state unchanged park tiles not retransmitted');

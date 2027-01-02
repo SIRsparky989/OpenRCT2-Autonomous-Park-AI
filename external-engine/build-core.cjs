@@ -1,7 +1,12 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'..'),{build,manifest}=require('../scripts/build.cjs');
-const source=build(false,true);
+let source=build(false,true);
+// The legacy ACE client lives INSIDE the APK in this architecture. Its old
+// "local fallback" text described the previous in-game architecture, not this one.
+const obsoleteStatus=/return external\.status\(\)\+' \| ACE v2: '[\s\S]*?\+'ms';/;
+if(!obsoleteStatus.test(source))throw Error('Missing ACE status compatibility hook');
+source=source.replace(obsoleteStatus,"return 'External APK | 167 motors | no in-game AI fallback';");
 const marker='    globalThis.__testEngines = Object.freeze(testEngines);';
 if(!source.includes(marker))throw Error('Missing composition boundary');
 const facade=`    // Narrow external host lifecycle/control port; not a native game API.
@@ -16,7 +21,7 @@ const facade=`    // Narrow external host lifecycle/control port; not a native g
         s.globalLearning=mode===1 && testEngines.scenarioLearning.operation()!==2;
         this.enforce(mode);
       },
-      enforce: function(mode){
+      enforce: function(mode,previousOperation){
         var s=testEngines.parkState.state;
         s.dry=mode!==1;
         
@@ -26,6 +31,7 @@ const facade=`    // Narrow external host lifecycle/control port; not a native g
         s.guestStatistics=false;s.guestAwareness=false;s.atm=false;s.terrainWork=false;s.landExpansion=false;
         s.building=false;
         if(mode===0||testEngines.scenarioLearning.operation()===2)s.globalLearning=false;
+        else if(previousOperation===2)s.globalLearning=true;
       },
       importKnowledge:function(data){
         var s=testEngines.parkState.state;

@@ -67,8 +67,9 @@
             training={ride:+match[1],window:w.id,index:e.index,name:d.name,nonce:++serial};
             notice='Reading native track for explicit lesson...';return;
         }
+        var priorOperation=G.parkExternalControl.status().operation;
         d[e.kind](e.value);
-        G.parkExternalControl.enforce(mode);
+        G.parkExternalControl.enforce(mode,priorOperation);
     }
     function complete(data){
         if(!training||!data||data.nonce!==training.nonce)return;

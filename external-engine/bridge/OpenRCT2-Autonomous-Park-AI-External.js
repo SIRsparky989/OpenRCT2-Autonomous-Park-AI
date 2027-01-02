@@ -167,7 +167,7 @@
         if(req.operation==='query'&&returnResult.result.error===0)queryReceipt={signature:signature(req),wall:Date.now()};
         // The next response gets current basic data. Management may alter
         // ride or staff snapshots: refresh them before delivering its result.
-        if(req.operation==='execute'){metaAt=3;metaJob=null;lastMeta=Date.now();resultNeedsRefresh=true;}
+        if(req.operation==='execute'){metaAt=0;metaJob=null;lastMeta=Date.now();resultNeedsRefresh=true;}
     }
     function native(req){
         if(!socket||phase!=='running'||nativeBusy||returnResult||!req||!Number.isInteger(req.id))return;
@@ -397,7 +397,7 @@
         refreshShell();if(!window)return;
         var now=Date.now();if(!force&&now-lastUi<250)return;lastUi=now;
         function set(k,t){var w=window.findWidget(k);if(w)w.text=String(t).slice(0,140);}
-        set('toggle',socket?'Disconnect APK':'Connect external GUI');set('status',status);
+        set('toggle',socket?'Disconnect APK':'Connect APK');set('status',status);
         set('mirror',remote?'Mirror '+remote.mirror+'/'+remote.total+' | motors '+remote.motors:'Mirror not started');
         set('engine',remote?'Engine '+remote.phase+' | cycles '+remote.engine.cycles+' | actions '+remote.engine.actions:'Engine awaiting connection');
         set('decision',remote?(remote.engine.decision||''):'');
@@ -458,7 +458,7 @@
         function label(n,y){return {type:'label',name:n,x:8,y:y,width:304,height:12,text:''};}
         window=ui.openWindow({classification:'autonomous-park-ai-external',title:'Park AI v0.48.2 - Connect APK',width:320,height:260,
             widgets:[label('status',20),
-                {type:'button',name:'toggle',x:8,y:36,width:304,height:24,text:'Connect external GUI',onClick:start},
+                {type:'button',name:'toggle',x:8,y:36,width:304,height:24,text:'Connect APK',onClick:start},
                 {type:'dropdown',name:'mode',x:8,y:64,width:148,height:15,items:['Analyse preview','Live management'],selectedIndex:mode,onChange:function(i){if(socket)stop('Mode changed; restart');mode=i;refresh(true);}},
                 {type:'dropdown',name:'profile',x:164,y:64,width:148,height:15,items:['Conservative','Balanced','Aggressive'],selectedIndex:profile,onChange:function(i){if(socket)stop('Style changed; restart');profile=i;refresh(true);}},
                 label('warning',84),label('mirror',100),label('engine',116),label('decision',132),label('build',148),label('timing',164),label('worker',180),label('error',196),{type:'button',name:'importOld',x:8,y:218,width:304,height:26,text:'Merge original v0.47 knowledge',onClick:importOld}],
