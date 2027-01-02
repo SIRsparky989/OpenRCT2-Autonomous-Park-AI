@@ -13,7 +13,7 @@ find src -name '*.java' -print0 | xargs -0 javac -encoding UTF-8 -source 8 -targ
 (cd build/dex && "$TOOLS/aapt" add ../unsigned.apk classes.dex)
 "$TOOLS/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 if [[ ! -f build/test-signing.jks ]]; then
-  keytool -genkeypair -keystore build/test-signing.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Park AI ACE Navigation Test"
+  keytool -genkeypair -keystore build/test-signing.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Park AI ACE Local Worker Test"
 fi
 "$TOOLS/apksigner" sign --ks build/test-signing.jks --ks-key-alias test --ks-pass pass:android --key-pass pass:android --out build/Park-AI-Calculation-Engine-v0.47.2.apk build/aligned.apk
 "$TOOLS/apksigner" verify --verbose --print-certs build/Park-AI-Calculation-Engine-v0.47.2.apk
