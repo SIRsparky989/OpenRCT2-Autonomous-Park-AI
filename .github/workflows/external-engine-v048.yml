@@ -1,4 +1,4 @@
-name: Park AI External Engine v0.48.1 test APK
+name: Park AI External Engine v0.48.2 test APK
 on:
   push:
     branches: ['experimental/external-engine-v0.48.0']
@@ -32,7 +32,7 @@ jobs:
         run: bash external-engine/android/build-apk.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: Park-AI-External-Engine-v0.48.1
-          path: external-engine/android/build/Park-AI-External-Engine-v0.48.1.apk
+          name: Park-AI-External-Engine-v0.48.2
+          path: external-engine/android/build/Park-AI-External-Engine-v0.48.2.apk
           if-no-files-found: error
           retention-days: 30

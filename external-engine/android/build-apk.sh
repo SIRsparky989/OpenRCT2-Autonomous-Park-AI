@@ -22,6 +22,6 @@ test -f build/extra/lib/arm64-v8a/libquickjs-android-wrapper.so
 (cd build/extra && "$TOOLS/aapt" add ../unsigned.apk $(find . -type f | sed 's|^./||'))
 "$TOOLS/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 keytool -genkeypair -keystore build/test-signing.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Park AI External Engine Test"
-"$TOOLS/apksigner" sign --ks build/test-signing.jks --ks-key-alias test --ks-pass pass:android --key-pass pass:android --out build/Park-AI-External-Engine-v0.48.1.apk build/aligned.apk
-"$TOOLS/apksigner" verify --verbose --print-certs build/Park-AI-External-Engine-v0.48.1.apk
-"$TOOLS/aapt" dump badging build/Park-AI-External-Engine-v0.48.1.apk
+"$TOOLS/apksigner" sign --ks build/test-signing.jks --ks-key-alias test --ks-pass pass:android --key-pass pass:android --out build/Park-AI-External-Engine-v0.48.2.apk build/aligned.apk
+"$TOOLS/apksigner" verify --verbose --print-certs build/Park-AI-External-Engine-v0.48.2.apk
+"$TOOLS/aapt" dump badging build/Park-AI-External-Engine-v0.48.2.apk

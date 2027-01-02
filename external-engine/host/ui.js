@@ -2,8 +2,8 @@
  * Never sends executable code. Every callback stays in the external runtime. */
 (function(G){
     "use strict";
-    var windows={},sent={},menu=null,serial=0,mode=0,training=null,notice='',connected=false;
-    var unsupported={building:1,m_building:1,selfReview:1,autoDemolish:1,pathCleanup:1,terrainWork:1,legacyTracks:1,m_legacyTracks:1,m_terrainWork:1,m_landExpansion:1,m_pathCleanup:1,m_adaptiveQueues:1,m_selfReview:1,m_autoDemolish:1,m_autoRepair:1,m_incidentRecoveryEnabled:1,m_preventiveMaintenance:1,m_liveTelemetry:1,m_observeTracks:1,m_renovationLearning:1,m_guestAwareness:1,m_guestStatistics:1,m_atm:1,m_parkHeatmap:1,exportKnowledge:1,importKnowledge:1,operationMode:1,scenarioLearning:1,dry:1};
+    var windows={},sent={},menu=null,serial=0,mode=0,training=null,notice='',connected=false,ready=false;
+    var unsupported={building:1,m_building:1,selfReview:1,autoDemolish:1,pathCleanup:1,terrainWork:1,legacyTracks:1,m_legacyTracks:1,m_terrainWork:1,m_landExpansion:1,m_pathCleanup:1,m_adaptiveQueues:1,m_selfReview:1,m_autoDemolish:1,m_autoRepair:1,m_incidentRecoveryEnabled:1,m_preventiveMaintenance:1,m_liveTelemetry:1,m_observeTracks:1,m_renovationLearning:1,m_guestAwareness:1,m_guestStatistics:1,m_atm:1,m_parkHeatmap:1,exportKnowledge:1,importKnowledge:1,dry:1};
     var props=['text','isDisabled','isVisible','isChecked','selectedIndex','items'];
     function clone(o){return JSON.parse(JSON.stringify(o));}
     function clean(d){
@@ -15,8 +15,14 @@
     function widget(w,d){
         var r=clean(d);r.eventTypes=['onClick','onChange','onMouseDown','onMouseUp','onHighlight'].filter(function(k){return typeof d[k]==='function';});
         if(disabled(w,d))r.isDisabled=true;
-        if(d.name==='moduleHint')r.text='External pilot: unavailable modules disabled';
-        if(d.name==='update'){r.type='button';r.localConnection=true;r.text='External v0.48.1 | Connection';}
+        if(!ready&&(d.name==='analyse'||isTraining(w,d.name)))r.isDisabled=true;
+        if(w.classification==='autonomous-park-ai'&&d.name==='status'&&!ready)r.text='SYNCHRONISING / '+['AUTONOMOUS','PLAYER TRAINING','OBSERVE ONLY'][G.parkExternalControl.status().operation];
+        if(w.classification==='autonomous-park-ai'&&d.name==='decision'&&!ready)r.text='Synchronising park; settings available';
+        if(w.classification==='autonomous-park-ai'&&d.name==='park'&&String(r.text).indexOf('Guests: -')===0)r.text='Guests: '+G.park.guests+' | Rating: '+G.park.rating+'/999';
+        if(w.classification==='autonomous-park-ai'&&d.name==='cash'&&String(r.text).indexOf('Cash: -')===0)r.text='Cash: '+G.park.cash/10+' | Loan: '+G.park.bankLoan/10;
+        if(d.name==='moduleHint')r.text='External: management/Academy; building not migrated';
+        if(d.name==='operationMode'&&r.items)r.items=['Autonomous (management)','Player training','Observe only'];
+        if(d.name==='update'){r.type='button';r.localConnection=true;r.text='External v0.48.2 | Connection';}
         return r;
     }
     function open(d){
@@ -33,7 +39,7 @@
         Object.keys(sent).forEach(function(id){if(!windows[id])push({op:'close',id:+id},function(){delete sent[id];});});
         Object.keys(windows).forEach(function(id){
             var w=windows[id],d=w.descriptor,list=w.widgets.map(function(a){return widget(w,a);}),old=sent[id];
-            if(!old){var desc=clean(d);desc.widgets=list;desc.title=String(desc.title).replace(/v0\.47\.2\s*-\s*ACE/,'v0.48.1 - External');
+            if(!old){var desc=clean(d);desc.widgets=list;desc.title=String(desc.title).replace(/v0\.47\.2\s*-\s*ACE/,'v0.48.2 - External');
                 push({op:'open',id:+id,descriptor:desc},function(){sent[id]={widgets:list,focus:w.focus||0};});return;}
             if((w.focus||0)!==old.focus)push({op:'focus',id:+id},function(){old.focus=w.focus||0;});
             var patches=[];list.forEach(function(a,i){var oldW=old.widgets[i],p={index:i};props.forEach(function(k){if(a[k]!==undefined&&JSON.stringify(a[k])!==JSON.stringify(oldW[k]))p[k]=a[k];});if(Object.keys(p).length>1)patches.push(p);});
@@ -48,6 +54,7 @@
         if(e.kind==='close'){w.close();return;}
         var d=w.widgets[e.index];if(!d||d.name!==e.name||d.isVisible===false||d.isDisabled||disabled(w,d)||typeof d[e.kind]!=='function')return;
         if(['onClick','onChange','onMouseDown','onMouseUp','onHighlight'].indexOf(e.kind)<0)return;
+        if(!ready&&(d.name==='toggle'||d.name==='analyse'||isTraining(w,d.name)))return;
         if(e.kind==='onChange'){
             if(d.type==='dropdown'){if(!Number.isInteger(e.value)||e.value<0||e.value>=d.items.length)return;d.selectedIndex=e.value;}
             else if(d.type==='checkbox'){if(typeof e.value!=='boolean')return;d.isChecked=e.value;}
@@ -74,5 +81,5 @@
         G.parkExternalControl.enforce(mode);
     }
     G.externalUI={setup:function(m,w,h){mode=m;G.ui.width=Number.isFinite(w)?Math.max(180,Math.min(w,4096)):1024;G.ui.height=Number.isFinite(h)?Math.max(145,Math.min(h,4096)):768;connected=true;},
-        menu:function(){if(menu)menu();},collect:collect,event:event,complete:complete,capture:function(){return training;},notice:function(){return notice;},importKnowledge:function(data){try{if(mode!==1)throw Error('Live management mode required');notice=G.parkExternalControl.importKnowledge(data);}catch(e){notice='Import refused: '+String(e);}},refresh:function(){if(G.parkExternalControl)G.parkExternalControl.refresh();}};
+        setReady:function(){ready=true;},menu:function(){if(menu)menu();},collect:collect,event:event,complete:complete,capture:function(){return training;},notice:function(){return notice;},setNotice:function(v){notice=String(v);},importKnowledge:function(data){try{if(mode!==1)throw Error('Live management mode required');notice=G.parkExternalControl.importKnowledge(data);}catch(e){notice='Import refused: '+String(e);}},refresh:function(){if(G.parkExternalControl)G.parkExternalControl.refresh();}};
 })(globalThis);

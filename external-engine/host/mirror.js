@@ -5,7 +5,7 @@
     var tiles=Object.create(null),objects=Object.create(null),entities={staff:[],guest:[],litter:[]},
         flags={},expenses={},shared=Object.create(null),parkData=Object.create(null),callbacks=Object.create(null),
         timers=[],requests=[],awaiting=null,seq=0,plugin=null,session='',phase='new',mode=0,profile=1,
-        lastTick=-1,frames=0,received=0,tickCpu=0,peakCpu=0,log=[],fault='',started=false,headerReady=false,dirtyShared=false,track=null;
+        lastTick=-1,frames=0,received=0,tickCpu=0,peakCpu=0,log=[],fault='',started=false,headerReady=false,operation=0,policy=0,importJob=null,dirtyShared=false,track=null;
     var management={parksetloan:1,parksetparameter:1,parksetresearchfunding:1,staffhire:1,ridesetprice:1,parksetentrancefee:1,parkmarketing:1};
     var queries={parksetloan:1,parksetparameter:1,parksetresearchfunding:1,staffhire:1,ridesetprice:1,parksetentrancefee:1,parkmarketing:1,ridecreate:1,ridesetstatus:1,ridesetsetting:1,trackplace:1,trackremove:1,footpathplace:1,footpathremove:1,rideentranceexitplace:1,rideentranceexitremove:1,landsetheight:1,landbuyrights:1,smallsceneryremove:1,ridedemolish:1,stafffire:1,staffsetpatrolarea:1};
     function copy(v){return v===undefined?undefined:JSON.parse(JSON.stringify(v));}
@@ -16,7 +16,7 @@
     function emit(n,e){(callbacks[n]||[]).slice().forEach(function(f){f(e);});}
     function request(operation,name,args,fn){
         // No real game API exists here. Unknown operations fail explicitly.
-        if(phase!=='running'||G.context.paused||!queries[name]||(operation==='execute'&&(mode!==1||!management[name]||!G.parkExternalControl.status().running||G.externalUI.capture()))){
+        if(phase!=='running'||G.context.paused||!queries[name]||(operation==='execute'&&(mode!==1||G.parkExternalControl.status().operation===2||!management[name]||!G.parkExternalControl.status().running||G.externalUI.capture()))){
             if(fn)fn({error:1,errorMessage:'External pilot: native operation not enabled'});
             return;
         }
@@ -107,33 +107,51 @@
         var a=null;
         while(!awaiting&&requests.length&&requests[0].operation==='execute'&&!m.running){var denied=requests.shift();if(denied.callback)denied.callback({error:1,errorMessage:'Automation stopped'});}
         if(!awaiting&&requests.length){awaiting=requests.shift();a={id:awaiting.id,operation:awaiting.operation,name:awaiting.name,args:awaiting.args};}
-        return JSON.stringify({protocol:5,session:session,id:id,kind:'ack',phase:phase,motors:G.parkExternalControl.motorCount,mirror:received,total:G.map.size.x*G.map.size.y,frames:frames,
+        return JSON.stringify({protocol:6,session:session,id:id,kind:'ack',phase:phase,motors:G.parkExternalControl.motorCount,mirror:received,total:G.map.size.x*G.map.size.y,frames:frames,
             ui:started?G.externalUI.collect():[],capture:started?G.externalUI.capture():null,notice:started?G.externalUI.notice():'',engine:m,workerMs:tickCpu,workerPeak:peakCpu,request:a,fault:fault,logs:log.slice(-3)});
+    }
+    function importPart(p){
+        if(!p||mode!==1||G.parkExternalControl.status().running||G.parkExternalControl.status().busy||G.externalUI.capture()){importJob=null;G.externalUI.setNotice('Import refused: stop AI and finish teaching');return;}
+        if(!Number.isInteger(p.index)||!Number.isInteger(p.count)||p.count<1||p.count>256||typeof p.data!=='string'||p.data.length>32768){importJob=null;G.externalUI.setNotice('Import refused: invalid chunk');return;}
+        if(p.index===0)importJob={id:p.id,count:p.count,next:0,size:0,parts:[]};
+        var j=importJob;
+        if(!j||j.id!==p.id||j.count!==p.count||j.next!==p.index||j.size+p.data.length>4*1024*1024){importJob=null;G.externalUI.setNotice('Import refused: missing or oversized chunk');return;}
+        j.parts.push(p.data);j.next++;j.size+=p.data.length;
+        if(j.next<j.count){G.externalUI.setNotice('Importing legacy memory '+j.next+'/'+j.count);return;}
+        importJob=null;
+        try{G.externalUI.importKnowledge(JSON.parse(j.parts.join('')));}catch(e){G.externalUI.setNotice('Import refused: invalid JSON');}
     }
     G.externalReceive=function(raw){
         var f=JSON.parse(raw);
-        if(!f||f.protocol!==5||typeof f.session!=='string'||!Number.isInteger(f.id))throw Error('Protocol 5 required');
+        if(!f||f.protocol!==6||typeof f.session!=='string'||!Number.isInteger(f.id))throw Error('Protocol 6 required');
         if(f.kind==='hello'){
             if(phase!=='new'||!Number.isInteger(f.width)||!Number.isInteger(f.height)||f.width<8||f.height<8||f.width>512||f.height>512||f.width*f.height>262144||
                !Number.isInteger(f.profile)||f.profile<0||f.profile>2||(f.mode!==0&&f.mode!==1))throw Error('Invalid hello');
-            G.externalUI.setup(f.mode,f.uiWidth,f.uiHeight);session=f.session;G.map.size={x:f.width,y:f.height};profile=f.profile;mode=f.mode;phase='sync';return report(f.id);
+            G.externalUI.setup(f.mode,f.uiWidth,f.uiHeight);session=f.session;G.map.size={x:f.width,y:f.height};profile=f.profile;mode=f.mode;operation=Number.isInteger(f.operation)&&f.operation>=0&&f.operation<=2?f.operation:0;policy=Number.isInteger(f.policy)&&f.policy>=0&&f.policy<=3?f.policy:0;phase='sync';return report(f.id);
         }
         if(f.session!==session||phase==='new'||phase==='fault')throw Error('Session mismatch or stopped');
         frames++;applyPatch(f.patch);applyRows(f.rows);
-        if(f.kind==='ready'){
-            if(phase!=='sync'||received!==G.map.size.x*G.map.size.y||!headerReady||!plugin||G.context.paused)throw Error('Incomplete park mirror');
-            // All heavy initialisation and original engine startup occur here, outside the game.
-            plugin.main();G.parkExternalControl.configure(profile,mode);phase='running';
-            started=true;G.externalUI.menu();
-            lastTick=G.date.ticksElapsed-1;
-        }else if(f.kind!=='sync'&&f.kind!=='run')throw Error('Invalid frame kind');
-        if(phase==='running'){
-            result(f.result);
-            if(f.events&&Array.isArray(f.events))f.events.slice(0,16).forEach(function(e){if(e&&typeof e.action==='string')emit('action.execute',e);});
-            if(f.captureResult)G.externalUI.complete(f.captureResult);
-            if(f.importKnowledge)G.externalUI.importKnowledge(f.importKnowledge);
+        if(f.kind==='ready'&&(phase!=='sync'||received!==G.map.size.x*G.map.size.y||!headerReady||!plugin||G.context.paused))throw Error('Incomplete park mirror');
+        if(['ready','sync','run'].indexOf(f.kind)<0)throw Error('Invalid frame kind');
+        // UI motors may initialise on complete metadata, even while tile sync continues.
+        // No original tick, native action or learning capture before the complete mirror.
+        if(!started&&f.settings){
+            var settings=f.settings;
+            if(Number.isInteger(settings.profile)&&settings.profile>=0&&settings.profile<=2)profile=settings.profile;
+            if(Number.isInteger(settings.operation)&&settings.operation>=0&&settings.operation<=2)operation=settings.operation;
+            if(Number.isInteger(settings.policy)&&settings.policy>=0&&settings.policy<=3)policy=settings.policy;
+        }
+        if(!started&&headerReady&&plugin){plugin.main();G.parkExternalControl.configure(profile,mode,operation,policy);started=true;G.externalUI.menu();}
+        if(f.kind==='ready'){phase='running';G.externalUI.setReady();lastTick=G.date.ticksElapsed-1;}
+        if(started){
+            if(phase==='running'){
+                result(f.result);
+                if(f.events&&Array.isArray(f.events))f.events.slice(0,16).forEach(function(e){if(e&&typeof e.action==='string')emit('action.execute',e);});
+                if(f.captureResult)G.externalUI.complete(f.captureResult);
+                if(f.importPart)importPart(f.importPart);
+            }
             if(Array.isArray(f.uiEvents))f.uiEvents.slice(0,12).forEach(function(e){G.externalUI.event(e);});
-            if((f.kind==='ready'||f.kind==='run')&&!G.externalUI.capture())runTicks();
+            if(phase==='running'&&(f.kind==='ready'||f.kind==='run')&&!G.externalUI.capture())runTicks();
             G.externalUI.refresh();
         }
         return report(f.id);

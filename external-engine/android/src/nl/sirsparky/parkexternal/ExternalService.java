@@ -80,7 +80,7 @@ public final class ExternalService extends Service {
                             while(!stopping){
                                 String raw=frame(input);
                                 JSONObject check=new JSONObject(raw); // syntax and version before calling the bundled interpreter
-                                if(check.optInt("protocol")!=5)throw new IOException("Wrong protocol");
+                                if(check.optInt("protocol")!=6)throw new IOException("Wrong protocol");
                                 final Object v=js.evaluate("externalReceive("+JSONObject.quote(raw)+")","protocol-frame.js");
                                 if(!(v instanceof String))throw new IOException("Host did not return JSON text");
                                 Object knowledge=js.evaluate("externalExportShared()","storage.js");if(knowledge instanceof String&&!((String)knowledge).isEmpty())persistKnowledge((String)knowledge);

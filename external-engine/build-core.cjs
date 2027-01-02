@@ -7,13 +7,13 @@ if(!source.includes(marker))throw Error('Missing composition boundary');
 const facade=`    // Narrow external host lifecycle/control port; not a native game API.
     globalThis.parkExternalControl = Object.freeze({
       motorCount: ${manifest.modules.length},
-      configure: function(profile,mode) {
+      configure: function(profile,mode,operation,policy) {
         var s=testEngines.parkState.state;
         if(s.running)throw Error('Stop before changing settings');
         s.profile=profile;
-        testEngines.scenarioLearning.setMode(mode===1?1:0);
-        testEngines.scenarioLearning.setPolicy(0);
-        s.globalLearning=mode===1;
+        testEngines.scenarioLearning.setMode(operation===undefined?0:operation);
+        testEngines.scenarioLearning.setPolicy(policy===undefined?0:policy);
+        s.globalLearning=mode===1 && testEngines.scenarioLearning.operation()!==2;
         this.enforce(mode);
       },
       enforce: function(mode){
@@ -24,8 +24,8 @@ const facade=`    // Narrow external host lifecycle/control port; not a native g
         s.adaptiveQueues=false;s.selfReview=false;s.autoDemolish=false;s.pathCleanup=false;
         s.incidentRecoveryEnabled=false;s.autoRepair=false;s.preventiveMaintenance=false;
         s.guestStatistics=false;s.guestAwareness=false;s.atm=false;s.terrainWork=false;s.landExpansion=false;
-        if(mode===1)s.building=false;
-        if(mode===0)s.globalLearning=false;
+        s.building=false;
+        if(mode===0||testEngines.scenarioLearning.operation()===2)s.globalLearning=false;
       },
       importKnowledge:function(data){
         var s=testEngines.parkState.state;
@@ -40,7 +40,7 @@ const facade=`    // Narrow external host lifecycle/control port; not a native g
       stop: function(){if(testEngines.parkState.state.running)testEngines.lifecycle.stop('External session stopped');},
       status: function(){
         var s=testEngines.parkState.state;
-        return {running:!!s.running,busy:!!s.busy,dry:!!s.dry,cycles:s.cycles,actions:s.actions,
+        return {running:!!s.running,busy:!!s.busy,dry:!!s.dry,operation:testEngines.scenarioLearning.operation(),policy:testEngines.scenarioLearning.learningPolicy(),profile:s.profile,cycles:s.cycles,actions:s.actions,
           decision:String(s.decision||'').slice(0,200),build:String(s.buildNote||'').slice(0,200),
           latest:s.history.length ? String(s.history[s.history.length-1].choice||'').slice(0,150):''};
       }

@@ -33,15 +33,15 @@ function fixture(mode,attack,training){
     return s;
  }},ui:{registerMenuItem(n,f){menu[n]=f;},openWindow(d){const w={...d,findWidget:n=>d.widgets.find(w=>w.name===n),bringToFront(){},close(){this.closed=true;if(d.onClose)d.onClose();}};windows.push(w);window=w;return w;},showError(a,b){console.error(a,b);},width:1024,height:768},console:{log(){}},registerPlugin:p=>{plugin=p;},now:()=>clock};
  vm.createContext(env);vm.runInContext('Date.now=now;'+bridge,env);
- plugin.main();plugin.main();assert.equal(Object.keys(menu).length,1);menu['Autonomous Park AI - External v0.48.1']();
+ plugin.main();plugin.main();assert.equal(Object.keys(menu).length,1);menu['Autonomous Park AI - External v0.48.2']();
  const step=()=>{clock+=25;dt.ticksElapsed++;hooks['interval.tick']();while(queue.length)queue.shift()();};
  const widget=n=>window.findWidget(n);
  for(let i=0;i<100;i++)step();assert.equal(reads,0);assert.equal(storageReads,0);assert.equal(socketCount,0);
  console.log('PASS stopped bridge performs zero native tile reads, storage accesses, or socket connections');
- widget('mode').onChange(mode);widget('toggle').onClick();for(let i=0;i<400;i++)step();
+ assert(window.title.includes('v0.48.2 - External'));assert.equal(widget('operationMode').isDisabled,undefined);widget('update').onClick();widget('mode').onChange(mode);widget('toggle').onClick();for(let i=0;i<400;i++)step();
  assert(socketCount===1);assert(frames.some(f=>f.kind==='ready'));
  if(attack){assert(!native.some(a=>a[0]==='execute'));console.log('PASS unsolicited execute, no matching native query receipt: rejected before native mutation');return;}
-assert(frames.some(f=>f.kind==='run'));const main=windows.find(w=>w.title.includes('v0.48.1 - External'));assert(main,'Original main GUI not relayed');
+assert(frames.some(f=>f.kind==='run'));const main=windows.find(w=>w.classification.startsWith('park-ai-external-')&&w.classification!=='park-ai-external-shell'&&w.title.includes('v0.48.2 - External'));assert(main,'Original main GUI not relayed');
  const get=(w,n)=>{const a=w.findWidget(n);assert(a,n+' missing');return a;};
  const act=(w,n)=>{get(w,n).onClick();for(let i=0;i<60;i++)step();};
  assert.equal(get(main,'toggle').text,'Start automation');

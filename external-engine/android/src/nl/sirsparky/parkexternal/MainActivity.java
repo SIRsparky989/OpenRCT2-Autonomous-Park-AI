@@ -23,7 +23,7 @@ public final class MainActivity extends Activity {
         super.onCreate(b);LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setGravity(Gravity.CENTER_HORIZONTAL);
         int p=(int)(24*getResources().getDisplayMetrics().density);l.setPadding(p,p*2,p,p);
         TextView title=new TextView(this);title.setText("Park AI\nExternal Engine");title.setTextSize(26);title.setTextColor(Color.WHITE);l.addView(title);
-        TextView description=new TextView(this);description.setText("\n167 AI motors run in this app, not inside OpenRCT2. Full original GUI is relayed to the game. Preview, limited live management and explicit native-evidence Academy. Start the engine, then connect the bridge in your park.\n");description.setTextSize(16);l.addView(description);
+        TextView description=new TextView(this);description.setText("\n167 AI motors run in this app, not inside OpenRCT2. Original GUI opens immediately in the game. Autonomous management, player training, observe only and explicit native-evidence Academy. Native construction is not yet enabled. Start the engine, then connect the bridge in your park.\n");description.setTextSize(16);l.addView(description);
         status=new TextView(this);status.setTextSize(16);l.addView(status);
         start=new Button(this);start.setText("Start external engine");l.addView(start);
         stop=new Button(this);stop.setText("Stop external engine");l.addView(stop);
