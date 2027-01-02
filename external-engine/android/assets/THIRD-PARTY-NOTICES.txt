@@ -1,0 +1,5 @@
+Autonomous Park AI by Sebastian Meijer (MIT). Original engine bundle retains project attribution.
+QuickJS wrapper 3.2.3: wang.harlon.quickjs:wrapper-android and wrapper-java,
+https://github.com/HarlonWang/quickjs-wrapper (Apache License 2.0).
+QuickJS interpreter: https://bellard.org/quickjs/ (MIT).
+Native libraries are packaged without modification. See project sources and upstream licenses.

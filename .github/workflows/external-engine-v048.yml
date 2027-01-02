@@ -1,0 +1,38 @@
+name: Park AI External Engine v0.48.0 test APK
+on:
+  push:
+    branches: ['experimental/external-engine-v0.48.0']
+    paths: ['external-engine/**', '.github/workflows/external-engine-v048.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0"
+          log-accepted-android-sdk-licenses: false
+      - name: Restore and verify existing engine asset
+        run: |
+          gzip -dc external-engine/android/assets/engine.js.gz > external-engine/android/assets/engine.js
+          rm external-engine/android/assets/engine.js.gz
+          sha256sum -c external-engine/engine.sha256
+      - name: External VM and game bridge regression tests
+        run: |
+          node external-engine/tests/mirror.cjs
+          node external-engine/tests/bridge.cjs
+      - name: Build and verify signed APK
+        run: bash external-engine/android/build-apk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Park-AI-External-Engine-v0.48.0
+          path: external-engine/android/build/Park-AI-External-Engine-v0.48.0.apk
+          if-no-files-found: error
+          retention-days: 30
