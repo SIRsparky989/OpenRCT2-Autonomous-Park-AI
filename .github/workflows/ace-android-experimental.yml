@@ -1,0 +1,33 @@
+name: ACE Android experimental APK
+on:
+  push:
+    branches: ['experimental/ace-android-v0.47.2']
+    paths: ['android-ace/**', '.github/workflows/ace-android-experimental.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android 35 build tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Native worker kernel parity
+        run: |
+          mkdir -p /tmp/ace-test
+          curl --fail --silent --show-error --location https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o /tmp/ace-test/json.jar
+          javac -cp /tmp/ace-test/json.jar -d /tmp/ace-test android-ace/src/nl/sirsparky/parkace/AtlasKernel.java android-ace/test/KernelCli.java
+          node android-ace/test/parity.cjs /tmp/ace-test:/tmp/ace-test/json.jar
+      - name: Build and verify signed test APK
+        run: bash android-ace/build-apk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Park-AI-Calculation-Engine-v0.47.2
+          path: android-ace/build/Park-AI-Calculation-Engine-v0.47.2.apk
+          if-no-files-found: error
+          retention-days: 30
