@@ -11,28 +11,31 @@ const facade=`    // Narrow external host lifecycle/control port; not a native g
         var s=testEngines.parkState.state;
         if(s.running)throw Error('Stop before changing settings');
         s.profile=profile;
-        // Preview: all original decision engines, no writes. Management: the
-        // existing player-training lane with only allowlisted native actions.
         testEngines.scenarioLearning.setMode(mode===1?1:0);
         testEngines.scenarioLearning.setPolicy(0);
-        s.dry=mode!==1;
-        s.globalLearning=false;
-        s.observeTracks=false;
-        s.renovationLearning=false;
-        s.liveTelemetry=false;
-        s.adaptiveQueues=false;
-        s.selfReview=false;
-        s.autoDemolish=false;
-        s.pathCleanup=false;
-        s.incidentRecoveryEnabled=false;
-        s.autoRepair=false;
-        s.preventiveMaintenance=false;
-        // Keep guest statistics off until the complete entity mirror is verified.
-        s.guestStatistics=false;
-        s.guestAwareness=false;
-        if(mode===1)s.building=false;
-        else s.building=true;
+        s.globalLearning=mode===1;
+        this.enforce(mode);
       },
+      enforce: function(mode){
+        var s=testEngines.parkState.state;
+        s.dry=mode!==1;
+        
+        s.observeTracks=false;s.renovationLearning=false;s.liveTelemetry=false;
+        s.adaptiveQueues=false;s.selfReview=false;s.autoDemolish=false;s.pathCleanup=false;
+        s.incidentRecoveryEnabled=false;s.autoRepair=false;s.preventiveMaintenance=false;
+        s.guestStatistics=false;s.guestAwareness=false;s.atm=false;s.terrainWork=false;s.landExpansion=false;
+        if(mode===1)s.building=false;
+        if(mode===0)s.globalLearning=false;
+      },
+      importKnowledge:function(data){
+        var s=testEngines.parkState.state;
+        if(s.running||s.busy||s.dry||testEngines.trainingAcademy.active())throw Error('Stop AI and finish teaching before import');
+        var current=testEngines.globalMemory.snapshot();
+        var merged=testEngines.memoryTransfer.merge(current,data);
+        testEngines.globalMemory.commitSnapshot(merged);
+        return 'Legacy knowledge merged: '+Object.keys(merged.layouts).length+' layouts / '+merged.observations+' results';
+      },
+      refresh:function(){testEngines.mainWindow.refresh();},
       start: function(){return testEngines.lifecycle.start('External engine started',true);},
       stop: function(){if(testEngines.parkState.state.running)testEngines.lifecycle.stop('External session stopped');},
       status: function(){

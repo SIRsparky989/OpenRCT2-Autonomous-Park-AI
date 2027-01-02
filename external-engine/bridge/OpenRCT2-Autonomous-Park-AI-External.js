@@ -1,4 +1,4 @@
-/* Autonomous Park AI v0.48.0 — thin OpenRCT2 bridge.
+/* Autonomous Park AI v0.48.1 — thin OpenRCT2 bridge.
  * No 167-motor bundle, no AI planner, no global learning, no local fallback.
  * Only native data collection, UI, transport and a conservative native action gateway.
  * MIT / Sebastian Meijer. */
@@ -8,12 +8,12 @@
         socket=null,session='',phase='idle',status='Stopped',wire='',pending=null,seq=0,mode=0,profile=2,
         cursor=0,total=0,width=0,height=0,hashes=[],rows=[],patch={},metaAt=0,metaJob=null,headerComplete=false,
         initialDone=false,readySent=false,remote=null,returnResult=null,nativeBusy=false,resultNeedsRefresh=false,lastPush=0,lastUi=0,lastMeta=0,
-        nativePeak=0,nativeLast=0,requestCount=0,lastRequestId=0,queryReceipt=null,window=null,events=[],lastError='',rtt=0,lastGameTick=-1;
+        nativePeak=0,nativeLast=0,requestCount=0,lastRequestId=0,queryReceipt=null,window=null,events=[],lastError='',rtt=0,lastGameTick=-1,remoteWindows={},uiEvents=[],rendering=false,registered=false,captureJob=null,captureResult=null,lastCaptureNonce=0,pendingImport=null;
     var PARK_KEYS=['name','cash','bankLoan','maxBankLoan','rating','guests','value','companyValue','totalAdmissions','entranceFee','guestInitialCash','totalRideValueForMoney','landPrice','constructionRightsPrice','suggestedGuestMaximum','guestGenerationProbability'];
     var FLAG_KEYS=['open','noMoney','freeParkEntry','unlockAllPrices','forbidHighConstruction','forbidLandscapeChanges','forbidTreeRemoval','forbidMarketingCampaigns','preferLessIntenseRides','preferMoreIntenseRides','difficultGuestGeneration','difficultParkRating'];
     var EXPENSES=['ride_construction','ride_runningcosts','land_purchase','landscaping','park_entrance_tickets','park_ride_tickets','shop_sales','shop_stock','food_drink_sales','food_drink_stock','wages','marketing','research','interest'];
     var ELEMENT_KEYS=['type','baseZ','clearanceZ','slope','waterHeight','hasOwnership','hasConstructionRights','ownership','parkFences','isGhost','object','direction','edges','corners','isQueue','isSloped','slopeDirection','surfaceObject','railingsObject','ride','rideIndex','station','stationIndex','trackType','sequence','sequenceIndex','hasChainLift','hasCableLift','brakeBoosterSpeed','colourScheme','entranceType','doorway','quadrant','occupiedQuadrants'];
-    var RIDE_KEYS=['id','name','type','classification','status','isEmpty','guestCount','buildDate','excitement','intensity','nausea','price','value','reliability','downtime','age','inspectionInterval','lastInspection','breakdownReason','isBrokenDown','isCrashed','lifecycleFlags','flags','mode','operatingMode','object','objectIndex','numTrains','numCarsPerTrain','numStations','totalCustomers','profit','income','totalProfit','stations','vehicles','ratings','maxSpeed','averageSpeed','rideTime','rideLength','totalLength','satisfaction','popularity','excitement','intensity','nausea','measurement','vehicleType','minWaitingTime','maxWaitingTime','departureFlags','operationOption','liftHillSpeed','numberOfCircuits','music'];
+    var RIDE_KEYS=['id','name','type','classification','status','isEmpty','guestCount','buildDate','excitement','intensity','nausea','price','value','reliability','downtime','age','inspectionInterval','lastInspection','breakdownReason','isBrokenDown','isCrashed','breakdown','lifecycleFlags','flags','mode','operatingMode','object','objectIndex','numTrains','numCarsPerTrain','numStations','totalCustomers','profit','income','totalProfit','stations','vehicles','ratings','maxSpeed','averageSpeed','rideTime','rideLength','totalLength','satisfaction','popularity','excitement','intensity','nausea','measurement','vehicleType','minWaitingTime','maxWaitingTime','departureFlags','operationOption','liftHillSpeed','numberOfCircuits','music'];
     var ENTITY_KEYS=['id','type','staffType','x','y','z','direction','state','subState','energy','happiness','nausea','hunger','thirst','toilet','cash','cashSpent','items','patrolArea','staffOrders','currentRide','currentRideStation','vehicle','ride','nextVehicleOnTrain','velocity'];
     var OBJECT_KEYS=['index','identifier','legacyIdentifier','rideType','flags','height','price','removalPrice','name','sceneryGroup','type','vehicleType','shopItem','shopItems'];
     var OBJECT_TYPES=['ride','station','footpath_surface','footpath_railings','footpath','small_scenery'];
@@ -26,7 +26,7 @@
         if(scalar(v))return typeof v==='string'?v.slice(0,512):v;
         if(!depth||!v||typeof v!=='object')return undefined;
         if(Array.isArray(v))return v.slice(0,256).map(function(x){return value(x,depth-1);});
-        var r={},keys=['x','y','z','direction','start','entrance','exit','length','baseZ','index','id','type','ride','rideType','object','category','flags','excitement','intensity','nausea','position','height','trackLength','queueLength','queueTime','numSegments','numTrains'];
+        var r={},keys=['x','y','z','direction','start','entrance','exit','length','baseZ','index','id','type','ride','rideType','object','identifier','legacyIdentifier','category','flags','excitement','intensity','nausea','position','height','trackLength','queueLength','queueTime','numSegments','numTrains'];
         keys.forEach(function(k){try{var q=value(v[k],depth-1);if(q!==undefined)r[k]=q;}catch(e){}});
         return r;
     }
@@ -41,7 +41,7 @@
     }
     function stop(why){
         var s=socket;socket=null;session='';pending=null;nativeBusy=false;resultNeedsRefresh=false;returnResult=null;
-        phase='idle';status=why||'Stopped';remote=null;queryReceipt=null;if(s){try{s.destroy({});}catch(e){try{s.end();}catch(ignore){}}}
+        phase='idle';status=why||'Stopped';remote=null;captureJob=null;captureResult=null;pendingImport=null;uiEvents=[];closeRemote();queryReceipt=null;if(s){try{s.destroy({});}catch(e){try{s.end();}catch(ignore){}}}
         rows=[];patch={};hashes=[];metaJob=null;events=[];refresh(true);
     }
     function fail(why){lastError=String(why).slice(0,160);stop('Paused: '+lastError);}
@@ -116,20 +116,23 @@
             var i=cursor,row=tileRow(i);
             if(row)rows.push(row);
             cursor++;
-            if(cursor>=total){initialDone=true;cursor=0;break;}
+            if(cursor>=total){initialDone=true;cursor=0;if(captureJob&&captureJob.stage==='sweep')captureJob.stage='walk';break;}
         }
     }
     function send(kind){
         if(!socket||pending)return;
         if(kind==='ready'&&context.paused)return;
-        var f={protocol:4,session:session,id:++seq,kind:kind};
-        if(kind==='hello'){f.width=width;f.height=height;f.profile=profile;f.mode=mode;}
+        var f={protocol:5,session:session,id:++seq,kind:kind};
+        if(kind==='hello'){f.width=width;f.height=height;f.profile=profile;f.mode=mode;f.uiWidth=ui.width;f.uiHeight=ui.height;}
         else{
             mergePatch(basic());
             if(metaAt>=META_COUNT&&!metaJob&&!headerComplete){headerComplete=true;patch.headerComplete=true;}
             f.patch=patch;f.rows=rows;patch={};rows=[];
             if(returnResult){f.result=returnResult;returnResult=null;resultNeedsRefresh=false;}
             if(events.length){f.events=events;events=[];}
+            if(uiEvents.length){f.uiEvents=uiEvents.splice(0,12);}
+            if(captureResult){f.captureResult=captureResult;captureResult=null;}
+            if(pendingImport){f.importKnowledge=pendingImport;pendingImport=null;}
         }
         var body=JSON.stringify(f)+'\n';if(body.length>MAX_FRAME){fail('Snapshot frame exceeds cap');return;}
         pending={id:f.id,kind:kind,wall:Date.now()};lastPush=Date.now();
@@ -167,7 +170,7 @@
         if(req.id<=lastRequestId){fail('Repeated native request ID');return;}
         lastRequestId=req.id;
         if(!legal()||context.paused||!QUERIES[req.name]||!validArgs(req.args)||['query','execute'].indexOf(req.operation)<0||
-          req.operation==='execute'&&(mode!==1||!MANAGEMENT[req.name]||!validManagement(req)||!queryReceipt||queryReceipt.signature!==signature(req)||Date.now()-queryReceipt.wall>10000)){
+          req.operation==='execute'&&(captureJob||!remote||!remote.engine.running||mode!==1||!MANAGEMENT[req.name]||!validManagement(req)||!queryReceipt||queryReceipt.signature!==signature(req)||Date.now()-queryReceipt.wall>10000)){
             finishNative(req,{error:1,errorMessage:'Bridge: operation not enabled in pilot'});return;
         }
         nativeBusy=true;
@@ -190,12 +193,15 @@
         var line=wire.slice(0,n);wire=wire.slice(n+1);
         try{
             var r=JSON.parse(line);
-            if(!pending||r.protocol!==4||r.kind!=='ack'||r.session!==session||r.id!==pending.id||r.motors!==167)throw Error('Incompatible worker reply');
+            if(!pending||r.protocol!==5||r.kind!=='ack'||r.session!==session||r.id!==pending.id||r.motors!==167)throw Error('Incompatible worker reply');
             if(r.fault)throw Error(r.fault);
             rtt=Date.now()-pending.wall;
             var kind=pending.kind;pending=null;remote=r;
             if(kind==='hello'){phase='sync';status='Connected; synchronising park';}
-            if(kind==='ready'){if(r.phase!=='running')throw Error('Worker did not start');phase='running';status='External worker active';}
+            if(kind==='ready'){if(r.phase!=='running')throw Error('Worker did not start');phase='running';status='External GUI connected';if(window){try{window.close();}catch(e){window=null;}}}
+            if(r.ui)renderRemote(r.ui);
+            if(r.capture&&r.capture.nonce!==lastCaptureNonce)beginCapture(r.capture);
+            if(r.notice&&r.notice!==lastError){lastError=String(r.notice).slice(0,160);if(typeof ui.showError==='function'&&/refused|retry|unavailable|changed|unsupported|select|disappeared|missing|exceeds|incomplete|ambiguous/i.test(lastError))ui.showError('Training Academy',lastError);}
             if(r.request)native(r.request);
             refresh(false);
         }catch(e){fail('Invalid worker reply: '+e);}
@@ -207,7 +213,7 @@
         width=map.size.x;height=map.size.y;total=width*height;
         if(width<8||height<8||width>512||height>512){fail('Map size not supported by pilot');return;}
         session=String(Date.now())+':'+String(Math.random());cursor=0;hashes=[];rows=[];patch={};metaAt=0;metaJob=null;
-        headerComplete=false;initialDone=false;readySent=false;remote=null;returnResult=null;nativeBusy=false;resultNeedsRefresh=false;lastError='';wire='';events=[];pending=null;lastGameTick=-1;requestCount=0;lastRequestId=0;queryReceipt=null;nativePeak=0;
+        headerComplete=false;initialDone=false;readySent=false;remote=null;returnResult=null;nativeBusy=false;resultNeedsRefresh=false;lastError='';wire='';events=[];pending=null;lastGameTick=-1;requestCount=0;lastRequestId=0;queryReceipt=null;nativePeak=0;lastCaptureNonce=0;captureResult=null;captureJob=null;uiEvents=[];
         phase='connecting';status='Connecting to local APK...';lastPush=Date.now();
         try{
             var s=network.createSocket();socket=s;
@@ -232,22 +238,126 @@
                 // themselves may exceed the target; durations are visible.
                 var deadline=begin+READ_BUDGET;
                 if(metaAt<META_COUNT||metaJob)workMeta(deadline);
-                if(Date.now()<deadline&&(!initialDone||phase==='running')&&rows.length<BATCH)scan(deadline);
+                if(Date.now()<deadline&&(!initialDone||captureJob&&captureJob.stage==='sweep'||phase==='running'&&remote&&remote.engine.running)&&rows.length<BATCH)scan(deadline);
+                if(captureJob&&captureJob.stage==='walk'&&Date.now()<deadline&&!pending)workCapture(deadline);
                 if(phase==='running'&&metaAt===META_COUNT&&!metaJob&&now-lastMeta>2500){lastMeta=now;metaAt=0;}
                 if(!pending&&!nativeBusy&&(!resultNeedsRefresh||metaAt>=5&&!metaJob)){
                     if(phase==='sync'&&initialDone&&metaAt>=META_COUNT&&!metaJob&&!readySent){readySent=true;send('ready');}
                     else if(phase==='sync'&&(rows.length>=BATCH||now-lastPush>=250))send('sync');
-                    else if(phase==='running'&&(returnResult||rows.length>=BATCH||now-lastPush>=150))send('run');
+                    else if(phase==='running'&&(returnResult||uiEvents.length||captureResult||pendingImport||rows.length>=BATCH||now-lastPush>=150))send('run');
                 }
             }
         }catch(e){fail('Bridge: '+String(e));}
         nativeLast=Date.now()-begin;nativePeak=Math.max(nativePeak,nativeLast);refresh(false);
     }
+    function queueUI(e){if(!socket||phase!=='running'||rendering)return;if(uiEvents.length<32)uiEvents.push(e);}
+    function closeRemote(){
+        rendering=true;
+        try{Object.keys(remoteWindows).forEach(function(k){try{remoteWindows[k].win.close();}catch(e){}});remoteWindows={};}
+        finally{rendering=false;}
+    }
+    function renderRemote(ops){
+        if(!Array.isArray(ops)||ops.length>24)throw Error('Invalid remote GUI');
+        var allowed=['button','label','checkbox','dropdown','listview','groupbox','spinner','textbox'];
+        var mutable=['text','isDisabled','isVisible','isChecked','selectedIndex','items'];
+        rendering=true;
+        try{ops.forEach(function(op){
+            var id=op.id,entry=remoteWindows[id];
+            if(!Number.isInteger(id)||id<1)throw Error('Invalid GUI id');
+            if(op.op==='close'){if(entry){delete remoteWindows[id];entry.win.close();}return;}
+            if(op.op==='focus'){if(entry)entry.win.bringToFront();return;}
+            if(op.op==='patch'){
+                if(!entry||!Array.isArray(op.widgets))return;
+                op.widgets.forEach(function(p){
+                    var name=entry.names[p.index],widget=name&&entry.win.findWidget(name);if(!widget)return;
+                    mutable.forEach(function(k){if(Object.prototype.hasOwnProperty.call(p,k))try{widget[k]=p[k];}catch(e){console.log('[Park AI] GUI patch '+k+': '+e);}});
+                });return;
+            }
+            if(op.op!=='open'||entry||!op.descriptor)throw Error('Invalid GUI operation');
+            var d=op.descriptor;
+            if(!Array.isArray(d.widgets)||d.widgets.length>180||typeof d.classification!=='string'||d.classification.indexOf('autonomous-park-ai')!==0||!Number.isFinite(d.width)||!Number.isFinite(d.height)||d.width>1024||d.height>1024)throw Error('Invalid native window');
+            var names=[],seen={};
+            var ws=d.widgets.map(function(raw,i){
+                if(allowed.indexOf(raw.type)<0)throw Error('Unsupported GUI widget '+raw.type);
+                var w={},original=raw.name;Object.keys(raw).forEach(function(k){if(k!=='eventTypes'&&k!=='localConnection'&&k!=='__proto__'&&k!=='constructor'&&k.indexOf('on')!==0)w[k]=raw[k];});
+                if(!w.name||seen[w.name])w.name='extWidget'+i;seen[w.name]=1;names.push(w.name);
+                (raw.eventTypes||[]).forEach(function(k){
+                    if(['onClick','onChange','onMouseDown','onMouseUp','onHighlight'].indexOf(k)>=0)w[k]=function(v){queueUI({window:id,index:i,name:original,kind:k,value:scalar(v)?v:null});};
+                });if(raw.localConnection)w.onClick=function(){openConnection();};return w;
+            });
+            var win=ui.openWindow({classification:'park-ai-external-'+id,title:String(d.title||'Autonomous Park AI').slice(0,100),width:d.width,height:d.height,x:d.x,y:d.y,widgets:ws,
+                onClose:function(){if(!rendering){delete remoteWindows[id];queueUI({kind:'close',window:id});}}});
+            remoteWindows[id]={win:win,names:names};
+        });}finally{rendering=false;}
+    }
+    // Explicit, read-only native evidence acquisition. All classification,
+    // canonicalisation and learning remain in the original APK motors.
+    function nativeRide(id){return typeof map.getRide==='function'?map.getRide(id):map.rides.filter(function(r){return r.id===id;})[0];}
+    function captureFail(reason){if(!captureJob)return;captureResult={nonce:captureJob.nonce,error:reason};captureJob=null;}
+    function beginCapture(req){
+        if(!Number.isInteger(req.nonce)||!Number.isInteger(req.ride)||mode!==1||captureJob)return;
+        lastCaptureNonce=req.nonce;captureJob={nonce:req.nonce,rideId:req.ride,stage:'sweep',nodes:[],index:{},descriptors:{},direction:'next',last:-1,it:null,seed:null};
+        if(typeof map.getTrackIterator!=='function'||typeof context.getTrackSegment!=='function'){captureFail('Native track iterator or descriptor API unavailable');return;}
+        cursor=0;
+    }
+    function locateSeed(r){
+        var sts=r.stations||[];
+        for(var i=0;i<sts.length;i++){
+            var p=sts[i]&&sts[i].start;if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))continue;
+            var x=Math.floor(p.x/32),y=Math.floor(p.y/32);
+            for(var radius=0;radius<=1;radius++)for(var dx=-radius;dx<=radius;dx++)for(var dy=-radius;dy<=radius;dy++){
+                var tx=x+dx,ty=y+dy;if(tx<0||ty<0||tx>=width||ty>=height)continue;
+                var es=map.getTile(tx,ty).elements;for(var j=0;j<es.length;j++){
+                    var e=es[j];if(e.type==='track'&&!e.isGhost&&e.ride===r.id&&[1,2,3].indexOf(e.trackType)>=0){
+                        var it=map.getTrackIterator({x:tx*32,y:ty*32},j);
+                        if(it&&it.position&&it.segment)return {x:tx*32,y:ty*32,index:j,it:it};
+                    }
+                }
+            }
+        }
+        throw Error('No verified station iterator');
+    }
+    function nodeOf(j,it){
+        var p=project(it.position,['x','y','z','direction']),t=it.segment&&it.segment.type;
+        if(!Number.isInteger(t)||!['x','y','z','direction'].every(function(k){return Number.isInteger(p[k]);}))throw Error('Incomplete native track node');
+        var key=[p.x,p.y,p.z,p.direction].join(':');
+        if(Object.prototype.hasOwnProperty.call(j.index,key))return j.index[key];
+        if(j.nodes.length>=1600)throw Error('Track exceeds pilot evidence cap');
+        if(!j.descriptors[t]){
+            var raw=context.getTrackSegment(t);if(!raw||!Array.isArray(raw.elements)||!raw.elements.length||raw.elements.length>128)throw Error('Native descriptor missing');
+            var elements=raw.elements.map(function(e){return project(e,['x','y','z','clearanceZ']);});
+            if(elements.some(function(e){return !['x','y','z'].every(function(k){return Number.isFinite(e[k]);});}))throw Error('Incomplete native descriptor');
+            j.descriptors[t]={type:t,elements:elements};
+        }
+        var a=j.nodes.length;j.index[key]=a;j.nodes.push({position:p,type:t,next:-1,previous:-1});return a;
+    }
+    function workCapture(deadline){
+        var j=captureJob;if(!j)return;
+        try{
+            if(!j.it){var r=nativeRide(j.rideId);if(!r)throw Error('Ride disappeared');var seed=locateSeed(r);j.seed={x:seed.x,y:seed.y,index:seed.index};j.it=seed.it;j.last=nodeOf(j,j.it);}
+            var n=0;while(n++<16&&Date.now()<deadline){
+                var forward=j.direction==='next',move=j.it[j.direction];if(typeof move!=='function')throw Error('Native iterator lacks direction');
+                if(!j.it[j.direction]()){
+                    if(forward){j.direction='previous';j.it=map.getTrackIterator({x:j.seed.x,y:j.seed.y},j.seed.index);j.last=0;continue;}
+                    j.stage='done';break;
+                }
+                var existing=j.nodes.length,a=nodeOf(j,j.it);j.nodes[j.last][j.direction]=a;
+                j.nodes[a][forward?'previous':'next']=j.last;
+                if(a<existing){if(forward&&a===0){j.stage='done';break;}throw Error('Ambiguous native topology');}
+                j.last=a;
+            }
+            if(j.stage==='done'){
+                var live=nativeRide(j.rideId);if(!live)throw Error('Ride disappeared');
+                captureResult={nonce:j.nonce,ride:project(live,RIDE_KEYS),nodes:j.nodes,seed:j.seed,descriptors:j.descriptors};captureJob=null;
+                if(JSON.stringify(captureResult).length>300000)captureResult={nonce:j.nonce,error:'Native evidence exceeds frame cap'};
+            }
+        }catch(e){captureFail(String(e));}
+    }
     function refresh(force){
         if(!window)return;
         var now=Date.now();if(!force&&now-lastUi<250)return;lastUi=now;
         function set(k,t){var w=window.findWidget(k);if(w)w.text=String(t).slice(0,140);}
-        set('toggle',socket?'Stop automation':'Start external engine');set('status',status);
+        set('toggle',socket?'Disconnect APK':'Connect external GUI');set('status',status);
         set('mirror',remote?'Mirror '+remote.mirror+'/'+remote.total+' | motors '+remote.motors:'Mirror not started');
         set('engine',remote?'Engine '+remote.phase+' | cycles '+remote.engine.cycles+' | actions '+remote.engine.actions:'Engine awaiting connection');
         set('decision',remote?(remote.engine.decision||''):'');
@@ -255,28 +365,41 @@
         set('timing','Native last/peak '+nativeLast+'/'+nativePeak+'ms | RTT '+rtt+'ms');
         set('worker',remote?'APK last/peak '+remote.workerMs+'/'+remote.workerPeak+'ms | RPC '+requestCount:'APK: no calculation data');
         set('warning',mode===0?'Preview: no native changes':'Live management only; no construction writes');
-        set('error',lastError);
+        set('error',lastError);var imp=window.findWidget('importOld');if(imp)imp.isDisabled=!socket||phase!=='running'||mode!==1||!remote||remote.engine.running||remote.engine.busy;
     }
-    function open(){
+    function open(){if(socket&&phase==='running'){queueUI({kind:'menu'});return;}openConnection();}
+    function importOld(){
+        if(!socket||phase!=='running'||mode!==1||!remote||remote.engine.running||remote.engine.busy||captureJob){lastError='Stop AI; connect in Live management first';refresh(true);return;}
+        try{
+            var data=context.sharedStorage.get('autonomousParkAI.globalLearning.v1');
+            if(!data||data.schema!==1)throw Error('No compatible v0.47 global knowledge found');
+            if(JSON.stringify(data).length>300000)throw Error('Legacy memory too large for this test transfer');
+            pendingImport=data;lastError='Sending a read-only copy of legacy knowledge';refresh(true);
+        }catch(e){lastError=String(e);refresh(true);}
+    }
+    function openConnection(){
         if(window){try{window.bringToFront();}catch(e){}return;}
         function label(n,y){return {type:'label',name:n,x:8,y:y,width:304,height:12,text:''};}
-        window=ui.openWindow({classification:'autonomous-park-ai-external',title:'Park AI v0.48.0 - External',width:320,height:232,
+        window=ui.openWindow({classification:'autonomous-park-ai-external',title:'Park AI v0.48.1 - Connect APK',width:320,height:260,
             widgets:[label('status',20),
-                {type:'button',name:'toggle',x:8,y:36,width:304,height:24,text:'Start external engine',onClick:start},
+                {type:'button',name:'toggle',x:8,y:36,width:304,height:24,text:'Connect external GUI',onClick:start},
                 {type:'dropdown',name:'mode',x:8,y:64,width:148,height:15,items:['Analyse preview','Live management'],selectedIndex:mode,onChange:function(i){if(socket)stop('Mode changed; restart');mode=i;refresh(true);}},
                 {type:'dropdown',name:'profile',x:164,y:64,width:148,height:15,items:['Conservative','Balanced','Aggressive'],selectedIndex:profile,onChange:function(i){if(socket)stop('Style changed; restart');profile=i;refresh(true);}},
-                label('warning',84),label('mirror',100),label('engine',116),label('decision',132),label('build',148),label('timing',164),label('worker',180),label('error',196)],
+                label('warning',84),label('mirror',100),label('engine',116),label('decision',132),label('build',148),label('timing',164),label('worker',180),label('error',196),{type:'button',name:'importOld',x:8,y:218,width:304,height:26,text:'Merge original v0.47 knowledge',onClick:importOld}],
             onClose:function(){window=null;}});
         refresh(true);
     }
     function main(){
-        ui.registerMenuItem('Autonomous Park AI',open);
+        if(registered)return;registered=true;
+        ui.registerMenuItem('Autonomous Park AI - External v0.48.1',open);
         context.subscribe('interval.tick',tick);
-        context.subscribe('map.change',function(){if(socket)stop('New park: external engine stopped');});
+        context.subscribe('map.change',function(){if(socket)stop('New park: external engine stopped');if(window){try{window.close();}catch(e){window=null;}}});
         // No map.save hook or passive learning/storage; the old learning data remains untouched.
         context.subscribe('action.execute',function(e){
-            if(!socket||phase!=='running'||!e||events.length>=16||!QUERIES[e.action])return;
-            events.push({action:e.action,args:project(e.args,['ride','parameter','value','x','y','z','rideType','staffType','price']),result:safeResult(e.result)});
+            if(!socket||phase!=='running'||!e)return;
+            if(captureJob&&/^(track|ride|land)/.test(e.action))captureFail('Track or terrain changed during reading; retry lesson');
+            if(events.length>=16||!QUERIES[e.action]&&!/^(track|ride)/.test(e.action))return;
+            events.push({action:e.action,args:project(e.args,['ride','parameter','value','x','y','z','rideType','staffType','price','modifyType','trackType','direction','setting','station','sequence']),result:safeResult(e.result)});
         });
     }
     registerPlugin({name:'Autonomous Park AI',version:'0.48.0',authors:['Sebastian Meijer'],type:'local',licence:'MIT',minApiVersion:34,targetApiVersion:34,main:main});

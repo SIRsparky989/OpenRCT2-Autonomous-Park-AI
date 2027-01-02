@@ -3,6 +3,7 @@ import android.app.*;
 import android.content.Intent;
 import android.os.IBinder;
 import android.os.SystemClock;
+import android.util.AtomicFile;
 import com.whl.quickjs.android.QuickJSLoader;
 import com.whl.quickjs.wrapper.QuickJSContext;
 import org.json.*;
@@ -49,10 +50,23 @@ public final class ExternalService extends Service {
         }
         throw new EOFException("Peer disconnected");
     }
+    static final int KNOWLEDGE_LIMIT=8*1024*1024;
+    static String readKnowledge(ExternalService service)throws IOException{
+        AtomicFile f=new AtomicFile(new File(service.getFilesDir(),"external-knowledge.json"));
+        try(FileInputStream in=f.openRead(); ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1){if(out.size()+n>KNOWLEDGE_LIMIT)throw new IOException("Knowledge limit");out.write(b,0,n);}return out.toString("UTF-8");
+        }catch(FileNotFoundException ex){return "{}";}
+    }
+    private void persistKnowledge(String json)throws IOException{
+        byte[] bytes=json.getBytes(StandardCharsets.UTF_8);if(bytes.length>KNOWLEDGE_LIMIT)throw new IOException("Knowledge storage limit");
+        AtomicFile f=new AtomicFile(new File(getFilesDir(),"external-knowledge.json"));
+        FileOutputStream out=f.startWrite();
+        try{out.write(bytes);f.finishWrite(out);}catch(IOException ex){f.failWrite(out);throw ex;}
+    }
     private void serve(){
         try{
             QuickJSLoader.init();
-            final String mirror=asset("mirror.js"),engine=asset("engine.js");
+            final String mirror=asset("mirror.js"),ui=asset("ui.js"),engine=asset("engine.js");
             try(ServerSocket server=new ServerSocket()){
                 listener=server;server.setReuseAddress(true);server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),PORT),1);
                 status="Listening • ready";
@@ -61,14 +75,15 @@ public final class ExternalService extends Service {
                         current=s;s.setSoTimeout(18000);s.setTcpNoDelay(true);status="Starting isolated JavaScript runtime";
                         QuickJSContext js=QuickJSContext.create();
                         try{
-                            js.evaluate(mirror+"\n;0;","mirror.js");js.evaluate(engine+"\n;0;","engine.js");
+                            js.evaluate(mirror+"\n;0;","mirror.js");js.evaluate(ui+"\n;0;","ui.js");js.evaluate("externalRestoreShared("+JSONObject.quote(readKnowledge(this))+");0;","knowledge.js");js.evaluate(engine+"\n;0;","engine.js");
                             InputStream input=new BufferedInputStream(s.getInputStream());OutputStream output=s.getOutputStream();
                             while(!stopping){
                                 String raw=frame(input);
                                 JSONObject check=new JSONObject(raw); // syntax and version before calling the bundled interpreter
-                                if(check.optInt("protocol")!=4)throw new IOException("Wrong protocol");
+                                if(check.optInt("protocol")!=5)throw new IOException("Wrong protocol");
                                 final Object v=js.evaluate("externalReceive("+JSONObject.quote(raw)+")","protocol-frame.js");
                                 if(!(v instanceof String))throw new IOException("Host did not return JSON text");
+                                Object knowledge=js.evaluate("externalExportShared()","storage.js");if(knowledge instanceof String&&!((String)knowledge).isEmpty())persistKnowledge((String)knowledge);
                                 String reply=(String)v;if(reply.length()>65535)throw new IOException("Oversize response");
                                 JSONObject j=new JSONObject(reply),e=j.getJSONObject("engine");
                                 status="Connected • "+j.getString("phase");
