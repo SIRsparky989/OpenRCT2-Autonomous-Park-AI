@@ -8,7 +8,7 @@
         socket=null,session='',phase='idle',status='Stopped',wire='',pending=null,seq=0,mode=0,profile=2,
         cursor=0,total=0,width=0,height=0,hashes=[],rows=[],patch={},metaAt=0,metaJob=null,headerComplete=false,
         initialDone=false,readySent=false,remote=null,returnResult=null,nativeBusy=false,resultNeedsRefresh=false,lastPush=0,lastUi=0,lastMeta=0,
-        nativePeak=0,nativeLast=0,requestCount=0,window=null,events=[],lastError='',rtt=0,lastGameTick=-1;
+        nativePeak=0,nativeLast=0,requestCount=0,lastRequestId=0,queryReceipt=null,window=null,events=[],lastError='',rtt=0,lastGameTick=-1;
     var PARK_KEYS=['name','cash','bankLoan','maxBankLoan','rating','guests','value','companyValue','totalAdmissions','entranceFee','guestInitialCash','totalRideValueForMoney','landPrice','constructionRightsPrice','suggestedGuestMaximum','guestGenerationProbability'];
     var FLAG_KEYS=['open','noMoney','freeParkEntry','unlockAllPrices','forbidHighConstruction','forbidLandscapeChanges','forbidTreeRemoval','forbidMarketingCampaigns','preferLessIntenseRides','preferMoreIntenseRides','difficultGuestGeneration','difficultParkRating'];
     var EXPENSES=['ride_construction','ride_runningcosts','land_purchase','landscaping','park_entrance_tickets','park_ride_tickets','shop_sales','shop_stock','food_drink_sales','food_drink_stock','wages','marketing','research','interest'];
@@ -41,7 +41,7 @@
     }
     function stop(why){
         var s=socket;socket=null;session='';pending=null;nativeBusy=false;resultNeedsRefresh=false;returnResult=null;
-        phase='idle';status=why||'Stopped';if(s){try{s.destroy({});}catch(e){try{s.end();}catch(ignore){}}}
+        phase='idle';status=why||'Stopped';remote=null;queryReceipt=null;if(s){try{s.destroy({});}catch(e){try{s.end();}catch(ignore){}}}
         rows=[];patch={};hashes=[];metaJob=null;events=[];refresh(true);
     }
     function fail(why){lastError=String(why).slice(0,160);stop('Paused: '+lastError);}
@@ -140,10 +140,23 @@
         var k=Object.keys(a);if(k.length>32)return false;
         return k.every(function(s){var v=a[s];return s!=='__proto__'&&s!=='constructor'&&s!=='prototype'&&scalar(v);});
     }
+    function signature(req){return req.name+':'+JSON.stringify(req.args);}
+    function validManagement(req){
+        var a=req.args;
+        if(req.name==='parksetparameter')return (a.parameter===0||a.parameter===1)&&a.value===0;
+        if(req.name==='parksetloan')return Number.isSafeInteger(a.value)&&a.value>=0&&a.value<=park.maxBankLoan;
+        if(req.name==='parksetresearchfunding')return Number.isInteger(a.fundingAmount)&&a.fundingAmount>=0&&a.fundingAmount<=3&&Number.isInteger(a.priorities)&&a.priorities>=0&&a.priorities<=255;
+        if(req.name==='staffhire')return a.autoPosition===true&&Number.isInteger(a.staffType)&&a.staffType>=0&&a.staffType<=3;
+        if(req.name==='ridesetprice')return Number.isInteger(a.ride)&&Number.isSafeInteger(a.price)&&a.price>=0&&a.price<=20000&&typeof a.isPrimaryPrice==='boolean';
+        if(req.name==='parksetentrancefee')return Number.isSafeInteger(a.value)&&a.value>=0&&a.value<=20000;
+        if(req.name==='parkmarketing')return Number.isInteger(a.type)&&a.type>=0&&a.type<=5&&Number.isInteger(a.duration)&&a.duration>=1&&a.duration<=12;
+        return false;
+    }
     function finishNative(req,result){
         if(!socket||session!==req.session)return;
         nativeBusy=false;
         returnResult={id:req.id,result:safeResult(result)};
+        if(req.operation==='query'&&returnResult.result.error===0)queryReceipt={signature:signature(req),wall:Date.now()};
         // The next response gets current basic data. Management may alter
         // ride or staff snapshots: refresh them before delivering its result.
         if(req.operation==='execute'){metaAt=3;metaJob=null;lastMeta=Date.now();resultNeedsRefresh=true;}
@@ -151,11 +164,14 @@
     function native(req){
         if(!socket||phase!=='running'||nativeBusy||returnResult||!req||!Number.isInteger(req.id))return;
         req.session=session;requestCount++;
+        if(req.id<=lastRequestId){fail('Repeated native request ID');return;}
+        lastRequestId=req.id;
         if(!legal()||context.paused||!QUERIES[req.name]||!validArgs(req.args)||['query','execute'].indexOf(req.operation)<0||
-          req.operation==='execute'&&(mode!==1||!MANAGEMENT[req.name]||req.name==='parksetparameter'&&[0,1].indexOf(req.args.parameter)<0)){
+          req.operation==='execute'&&(mode!==1||!MANAGEMENT[req.name]||!validManagement(req)||!queryReceipt||queryReceipt.signature!==signature(req)||Date.now()-queryReceipt.wall>10000)){
             finishNative(req,{error:1,errorMessage:'Bridge: operation not enabled in pilot'});return;
         }
         nativeBusy=true;
+        if(req.operation==='execute')queryReceipt=null;
         var s=session;
         try{
             context.queryAction(req.name,req.args,function(q){
@@ -191,7 +207,7 @@
         width=map.size.x;height=map.size.y;total=width*height;
         if(width<8||height<8||width>512||height>512){fail('Map size not supported by pilot');return;}
         session=String(Date.now())+':'+String(Math.random());cursor=0;hashes=[];rows=[];patch={};metaAt=0;metaJob=null;
-        headerComplete=false;initialDone=false;readySent=false;remote=null;returnResult=null;nativeBusy=false;resultNeedsRefresh=false;lastError='';wire='';events=[];pending=null;lastGameTick=-1;requestCount=0;nativePeak=0;
+        headerComplete=false;initialDone=false;readySent=false;remote=null;returnResult=null;nativeBusy=false;resultNeedsRefresh=false;lastError='';wire='';events=[];pending=null;lastGameTick=-1;requestCount=0;lastRequestId=0;queryReceipt=null;nativePeak=0;
         phase='connecting';status='Connecting to local APK...';lastPush=Date.now();
         try{
             var s=network.createSocket();socket=s;
